@@ -12,5 +12,8 @@
   "dependencies": {
     "dotenv": "^17.4.2",
     "openai": "^6.41.0"
+  },
+  "devDependencies": {
+    "prettier": "^3.8.3"
   }
 }
