@@ -56,6 +56,19 @@ function formatRub(value) {
   return `${value.toFixed(6)} ₽`;
 }
 
+function buildStatusLine(tokenAccounting) {
+  const summary = tokenAccounting.getSummary();
+  return [
+    `Диалог: ${summary.totalTokens} tokens`,
+    `запросы: ${summary.currentRequestTokens} tokens`,
+    `стоимость: ${formatRub(summary.totalCostRub)}`,
+  ].join(" | ");
+}
+
+function buildPrompt(tokenAccounting) {
+  return `[${buildStatusLine(tokenAccounting)}]\n> `;
+}
+
 function printInfo({ config, role, history, tokenAccounting, fileContext }) {
   const pricing = tokenAccounting.getPricingFor(config.model);
   const fileStats = fileContext.getStats();
@@ -171,7 +184,9 @@ function printUsage({ tokenAccounting, systemPrompt, history, fileContext }) {
   console.log(`Input tokens: ${summary.inputTokens}`);
   console.log(`Output tokens: ${summary.outputTokens}`);
   console.log(`Cached input tokens: ${summary.cachedInputTokens}`);
+  console.log(`User request tokens: ${summary.currentRequestTokens}`);
   console.log(`Total tokens: ${summary.totalTokens}`);
+  console.log(`User request cost: ${formatRub(summary.currentRequestCostRub)}`);
   console.log(`Total cost: ${formatRub(summary.totalCostRub)}`);
   console.log("");
   console.log("=== Current Context Estimate ===");
@@ -201,6 +216,9 @@ function printUsage({ tokenAccounting, systemPrompt, history, fileContext }) {
   );
   console.log(
     `Current request tokens: ${last.usage?.currentRequestTokens || 0}`,
+  );
+  console.log(
+    `Current request cost: ${formatRub(last.cost?.currentRequestRub || 0)}`,
   );
   console.log(`File context tokens: ${last.usage?.fileContextTokens || 0}`);
   console.log(`History tokens: ${last.usage?.historyTokens || 0}`);
@@ -239,8 +257,15 @@ function printAnswerUsage(preflight, lastRecord) {
     return;
   }
 
+  const userRequestTokens =
+    lastRecord.usage?.currentRequestTokens || preflight.currentRequestTokens;
+  const userRequestCost = lastRecord.cost?.currentRequestRub || 0;
+
   console.log(
-    `Токены: input ${lastRecord.usage?.inputTokens || 0}, output ${lastRecord.usage?.outputTokens || 0}, total ${lastRecord.usage?.totalTokens || 0}. Стоимость: ${formatRub(lastRecord.cost?.totalRub || 0)}.`,
+    `Запрос пользователя: ${userRequestTokens} tokens. Стоимость input-части: ${formatRub(userRequestCost)}.`,
+  );
+  console.log(
+    `LLM запрос: input ${lastRecord.usage?.inputTokens || 0}, output ${lastRecord.usage?.outputTokens || 0}, total ${lastRecord.usage?.totalTokens || 0}. Стоимость запроса: ${formatRub(lastRecord.cost?.totalRub || 0)}.`,
   );
 }
 
@@ -286,6 +311,11 @@ async function main() {
     prompt: "> ",
   });
 
+  function promptUser() {
+    rl.setPrompt(buildPrompt(tokenAccounting));
+    rl.prompt();
+  }
+
   async function shutdown() {
     await history.save();
     rl.close();
@@ -301,19 +331,19 @@ async function main() {
   console.log(`Агент: ${agentConfig.name}`);
   console.log(`Модель: ${agentConfig.model}`);
   console.log("Введите /help для справки");
-  rl.prompt();
+  promptUser();
 
   for await (const line of rl) {
     const command = line.trim();
 
     if (!command) {
-      rl.prompt();
+      promptUser();
       continue;
     }
 
     if (command === "/help") {
       printHelp();
-      rl.prompt();
+      promptUser();
       continue;
     }
 
@@ -325,19 +355,19 @@ async function main() {
         tokenAccounting,
         fileContext,
       });
-      rl.prompt();
+      promptUser();
       continue;
     }
 
     if (command === "/history") {
       printHistory(history);
-      rl.prompt();
+      promptUser();
       continue;
     }
 
     if (command === "/stats") {
       printStats(history, tokenAccounting);
-      rl.prompt();
+      promptUser();
       continue;
     }
 
@@ -348,14 +378,14 @@ async function main() {
         history,
         fileContext,
       });
-      rl.prompt();
+      promptUser();
       continue;
     }
 
     if (command === "/clear-usage") {
       await tokenAccounting.clear();
       console.log("Статистика токенов очищена.");
-      rl.prompt();
+      promptUser();
       continue;
     }
 
@@ -364,7 +394,7 @@ async function main() {
 
       if (!filePath) {
         console.log("Укажите путь к файлу.");
-        rl.prompt();
+        promptUser();
         continue;
       }
 
@@ -377,7 +407,7 @@ async function main() {
         console.error(`Ошибка подключения файла: ${error.message}`);
       }
 
-      rl.prompt();
+      promptUser();
       continue;
     }
 
@@ -386,7 +416,7 @@ async function main() {
 
       if (!folderPath) {
         console.log("Укажите путь к папке.");
-        rl.prompt();
+        promptUser();
         continue;
       }
 
@@ -402,27 +432,27 @@ async function main() {
         console.error(`Ошибка подключения папки: ${error.message}`);
       }
 
-      rl.prompt();
+      promptUser();
       continue;
     }
 
     if (command === "/files") {
       printFiles(fileContext);
-      rl.prompt();
+      promptUser();
       continue;
     }
 
     if (command === "/clear-files") {
       fileContext.clear();
       console.log("Файловый контекст очищен.");
-      rl.prompt();
+      promptUser();
       continue;
     }
 
     if (command === "/clear") {
       await history.clear();
       console.log("История очищена.");
-      rl.prompt();
+      promptUser();
       continue;
     }
 
@@ -433,7 +463,7 @@ async function main() {
 
     if (command.startsWith("/")) {
       console.log("Неизвестная команда. Введите /help для справки.");
-      rl.prompt();
+      promptUser();
       continue;
     }
 
@@ -455,7 +485,7 @@ async function main() {
       }
     }
 
-    rl.prompt();
+    promptUser();
   }
 }
 

@@ -76,6 +76,26 @@ export class TokenAccountingService {
       outputTokens,
       cachedInputTokens,
     });
+    const currentRequestTokens = this.distributeActualInputTokens({
+      actualInputTokens: inputTokens,
+      preflight,
+      part: "current",
+    });
+    const historyTokens = this.distributeActualInputTokens({
+      actualInputTokens: inputTokens,
+      preflight,
+      part: "history",
+    });
+    const fileContextTokens = this.distributeActualInputTokens({
+      actualInputTokens: inputTokens,
+      preflight,
+      part: "files",
+    });
+    const systemPromptTokens = this.distributeActualInputTokens({
+      actualInputTokens: inputTokens,
+      preflight,
+      part: "system",
+    });
 
     const record = {
       id: randomUUID(),
@@ -90,28 +110,19 @@ export class TokenAccountingService {
         outputTokens,
         totalTokens,
         cachedInputTokens,
-        currentRequestTokens: this.distributeActualInputTokens({
-          actualInputTokens: inputTokens,
-          preflight,
-          part: "current",
-        }),
-        historyTokens: this.distributeActualInputTokens({
-          actualInputTokens: inputTokens,
-          preflight,
-          part: "history",
-        }),
-        fileContextTokens: this.distributeActualInputTokens({
-          actualInputTokens: inputTokens,
-          preflight,
-          part: "files",
-        }),
-        systemPromptTokens: this.distributeActualInputTokens({
-          actualInputTokens: inputTokens,
-          preflight,
-          part: "system",
+        currentRequestTokens,
+        historyTokens,
+        fileContextTokens,
+        systemPromptTokens,
+      },
+      cost: {
+        ...cost,
+        currentRequestRub: this.distributeInputCost({
+          cost,
+          inputTokens,
+          partTokens: currentRequestTokens,
         }),
       },
-      cost,
     };
 
     this.records.push(record);
@@ -155,7 +166,9 @@ export class TokenAccountingService {
         summary.outputTokens += record.usage?.outputTokens || 0;
         summary.totalTokens += record.usage?.totalTokens || 0;
         summary.cachedInputTokens += record.usage?.cachedInputTokens || 0;
+        summary.currentRequestTokens += record.usage?.currentRequestTokens || 0;
         summary.totalCostRub += record.cost?.totalRub || 0;
+        summary.currentRequestCostRub += record.cost?.currentRequestRub || 0;
 
         return summary;
       },
@@ -167,7 +180,9 @@ export class TokenAccountingService {
         outputTokens: 0,
         totalTokens: 0,
         cachedInputTokens: 0,
+        currentRequestTokens: 0,
         totalCostRub: 0,
+        currentRequestCostRub: 0,
       },
     );
   }
@@ -307,6 +322,15 @@ export class TokenAccountingService {
     return Math.round(
       (actualInputTokens * parts[part]) / preflight.estimatedInputTokens,
     );
+  }
+
+  distributeInputCost({ cost, inputTokens, partTokens }) {
+    if (!inputTokens || !partTokens) {
+      return 0;
+    }
+
+    const inputCost = (cost.inputRub || 0) + (cost.cachedInputRub || 0);
+    return (inputCost * partTokens) / inputTokens;
   }
 
   preview(text) {
