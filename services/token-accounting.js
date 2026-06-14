@@ -28,18 +28,28 @@ export class TokenAccountingService {
     }
   }
 
-  inspectRequest({ prompt, systemPrompt, historyMessages, messages }) {
+  inspectRequest({
+    prompt,
+    systemPrompt,
+    historyMessages,
+    fileContextMessage,
+    messages,
+  }) {
     const currentRequestTokens = this.estimateTextTokens(prompt);
     const systemPromptTokens = this.estimateMessageTokens({
       role: "system",
       content: systemPrompt,
     });
     const historyTokens = this.estimateMessagesTokens(historyMessages);
+    const fileContextTokens = fileContextMessage
+      ? this.estimateMessageTokens(fileContextMessage)
+      : 0;
     const estimatedInputTokens = this.estimateMessagesTokens(messages);
 
     return {
       currentRequestTokens,
       historyTokens,
+      fileContextTokens,
       systemPromptTokens,
       estimatedInputTokens,
       contextLimitTokens: this.contextLimitTokens,
@@ -89,6 +99,11 @@ export class TokenAccountingService {
           actualInputTokens: inputTokens,
           preflight,
           part: "history",
+        }),
+        fileContextTokens: this.distributeActualInputTokens({
+          actualInputTokens: inputTokens,
+          preflight,
+          part: "files",
         }),
         systemPromptTokens: this.distributeActualInputTokens({
           actualInputTokens: inputTokens,
@@ -285,6 +300,7 @@ export class TokenAccountingService {
     const parts = {
       current: preflight.currentRequestTokens,
       history: preflight.historyTokens,
+      files: preflight.fileContextTokens || 0,
       system: preflight.systemPromptTokens,
     };
 

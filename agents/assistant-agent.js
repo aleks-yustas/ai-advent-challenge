@@ -1,10 +1,18 @@
 export class AssistantAgent {
-  constructor({ config, systemPrompt, history, llm, tokenAccounting }) {
+  constructor({
+    config,
+    systemPrompt,
+    history,
+    llm,
+    tokenAccounting,
+    fileContext,
+  }) {
     this.config = config;
     this.systemPrompt = systemPrompt;
     this.history = history;
     this.llm = llm;
     this.tokenAccounting = tokenAccounting;
+    this.fileContext = fileContext;
   }
 
   async chat(prompt) {
@@ -17,6 +25,7 @@ export class AssistantAgent {
       prompt,
       systemPrompt: this.systemPrompt,
       historyMessages: historyBeforeRequest,
+      fileContextMessage: this.fileContext.getContextMessage(),
       messages,
     });
 
@@ -52,12 +61,20 @@ export class AssistantAgent {
   }
 
   buildContext() {
-    return [
+    const fileContextMessage = this.fileContext.getContextMessage();
+    const messages = [
       {
         role: "system",
         content: this.systemPrompt,
       },
-      ...this.history.getMessages(),
     ];
+
+    if (fileContextMessage) {
+      messages.push(fileContextMessage);
+    }
+
+    messages.push(...this.history.getMessages());
+
+    return messages;
   }
 }

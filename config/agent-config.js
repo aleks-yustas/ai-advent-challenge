@@ -6,6 +6,21 @@ export const agentConfig = {
   historyFile: "data/history.json",
   usageFile: "data/usage.json",
   contextLimitTokens: 128_000,
+  files: {
+    maxFiles: 50,
+    maxFileBytes: 2_000_000,
+    supportedExtensions: [
+      ".txt",
+      ".md",
+      ".json",
+      ".js",
+      ".ts",
+      ".log",
+      ".csv",
+      ".yaml",
+      ".yml",
+    ],
+  },
   pricing: {
     // ProxyAPI pricing, RUB per 1M tokens: https://proxyapi.ru/pricing
     "gpt-5.4-mini": {

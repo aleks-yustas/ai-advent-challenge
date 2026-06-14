@@ -6,6 +6,7 @@ import { stdin as input, stdout as output } from "node:process";
 import { resolve } from "node:path";
 import { AssistantAgent } from "./agents/assistant-agent.js";
 import { agentConfig } from "./config/agent-config.js";
+import { FileContextService } from "./services/file-context.js";
 import { HistoryService } from "./services/history.js";
 import { LlmService } from "./services/llm.js";
 import { extractRole, loadSystemPrompt } from "./services/prompt-loader.js";
@@ -42,6 +43,10 @@ function printHelp() {
   console.log("/stats     Статистика");
   console.log("/usage     Токены и стоимость");
   console.log("/clear-usage Очистить статистику токенов");
+  console.log("/attach-file <path> Подключить файл");
+  console.log("/attach-folder <path> Подключить папку");
+  console.log("/files     Подключенные файлы");
+  console.log("/clear-files Очистить файловый контекст");
   console.log("/clear     Очистить историю");
   console.log("/exit      Выход");
   console.log("");
@@ -51,8 +56,9 @@ function formatRub(value) {
   return `${value.toFixed(6)} ₽`;
 }
 
-function printInfo({ config, role, history, tokenAccounting }) {
+function printInfo({ config, role, history, tokenAccounting, fileContext }) {
   const pricing = tokenAccounting.getPricingFor(config.model);
+  const fileStats = fileContext.getStats();
 
   console.log("");
   console.log("=== Agent Info ===");
@@ -65,6 +71,8 @@ function printInfo({ config, role, history, tokenAccounting }) {
   console.log("Role:");
   console.log(role);
   console.log(`History messages: ${history.getMessages().length}`);
+  console.log(`Attached files: ${fileStats.files}`);
+  console.log(`Attached file tokens estimate: ${fileStats.estimatedTokens}`);
   console.log("Pricing:");
   if (pricing) {
     console.log(`Input: ${pricing.inputRubPerMillion} ₽ / 1M tokens`);
@@ -111,20 +119,46 @@ function printStats(history, tokenAccounting) {
   console.log("");
 }
 
-function printUsage({ tokenAccounting, systemPrompt, history }) {
+function printFiles(fileContext) {
+  const files = fileContext.getFiles();
+  const stats = fileContext.getStats();
+
+  if (files.length === 0) {
+    console.log("Файлы не подключены.");
+    return;
+  }
+
+  console.log("");
+  console.log("=== Attached Files ===");
+  for (const file of files) {
+    console.log(
+      `${file.relativePath} | ${file.bytes} bytes | ~${file.estimatedTokens} tokens`,
+    );
+  }
+  console.log("");
+  console.log(`Всего файлов: ${stats.files}`);
+  console.log(`Всего bytes: ${stats.bytes}`);
+  console.log(`Оценка токенов: ${stats.estimatedTokens}`);
+  console.log("");
+}
+
+function printUsage({ tokenAccounting, systemPrompt, history, fileContext }) {
   const summary = tokenAccounting.getSummary();
   const records = tokenAccounting.getRecords();
   const last = tokenAccounting.getLastRecord();
   const historyMessages = history.getMessages();
+  const fileContextMessage = fileContext.getContextMessage();
   const currentContext = tokenAccounting.inspectRequest({
     prompt: "",
     systemPrompt,
     historyMessages,
+    fileContextMessage,
     messages: [
       {
         role: "system",
         content: systemPrompt,
       },
+      ...(fileContextMessage ? [fileContextMessage] : []),
       ...historyMessages,
     ],
   });
@@ -143,6 +177,7 @@ function printUsage({ tokenAccounting, systemPrompt, history }) {
   console.log("=== Current Context Estimate ===");
   console.log(`History messages: ${historyMessages.length}`);
   console.log(`System prompt tokens: ${currentContext.systemPromptTokens}`);
+  console.log(`File context tokens: ${currentContext.fileContextTokens}`);
   console.log(`History tokens: ${currentContext.historyTokens}`);
   console.log(`Context estimate: ${currentContext.estimatedInputTokens}`);
   console.log(`Context limit: ${currentContext.contextLimitTokens}`);
@@ -167,6 +202,7 @@ function printUsage({ tokenAccounting, systemPrompt, history }) {
   console.log(
     `Current request tokens: ${last.usage?.currentRequestTokens || 0}`,
   );
+  console.log(`File context tokens: ${last.usage?.fileContextTokens || 0}`);
   console.log(`History tokens: ${last.usage?.historyTokens || 0}`);
   console.log(`System prompt tokens: ${last.usage?.systemPromptTokens || 0}`);
   console.log(`Input tokens: ${last.usage?.inputTokens || 0}`);
@@ -223,6 +259,12 @@ async function main() {
   });
   await tokenAccounting.load();
 
+  const fileContext = new FileContextService({
+    cwd: process.cwd(),
+    config: agentConfig.files,
+    tokenAccounting,
+  });
+
   const llm = new LlmService({
     apiKey: process.env.PROXYAPI_KEY || process.env.OPENAI_API_KEY,
     baseURL: process.env.OPENAI_BASE_URL || "https://api.proxyapi.ru/openai/v1",
@@ -235,6 +277,7 @@ async function main() {
     history,
     llm,
     tokenAccounting,
+    fileContext,
   });
 
   const rl = readline.createInterface({
@@ -280,6 +323,7 @@ async function main() {
         role,
         history,
         tokenAccounting,
+        fileContext,
       });
       rl.prompt();
       continue;
@@ -302,6 +346,7 @@ async function main() {
         tokenAccounting,
         systemPrompt,
         history,
+        fileContext,
       });
       rl.prompt();
       continue;
@@ -310,6 +355,66 @@ async function main() {
     if (command === "/clear-usage") {
       await tokenAccounting.clear();
       console.log("Статистика токенов очищена.");
+      rl.prompt();
+      continue;
+    }
+
+    if (command.startsWith("/attach-file ")) {
+      const filePath = command.slice("/attach-file ".length).trim();
+
+      if (!filePath) {
+        console.log("Укажите путь к файлу.");
+        rl.prompt();
+        continue;
+      }
+
+      try {
+        const file = await fileContext.attachFile(filePath);
+        console.log(
+          `Файл подключен: ${file.relativePath} (~${file.estimatedTokens} tokens).`,
+        );
+      } catch (error) {
+        console.error(`Ошибка подключения файла: ${error.message}`);
+      }
+
+      rl.prompt();
+      continue;
+    }
+
+    if (command.startsWith("/attach-folder ")) {
+      const folderPath = command.slice("/attach-folder ".length).trim();
+
+      if (!folderPath) {
+        console.log("Укажите путь к папке.");
+        rl.prompt();
+        continue;
+      }
+
+      try {
+        const files = await fileContext.attachFolder(folderPath);
+        const tokens = files.reduce((total, file) => {
+          return total + file.estimatedTokens;
+        }, 0);
+        console.log(
+          `Папка подключена: ${files.length} файлов, ~${tokens} tokens.`,
+        );
+      } catch (error) {
+        console.error(`Ошибка подключения папки: ${error.message}`);
+      }
+
+      rl.prompt();
+      continue;
+    }
+
+    if (command === "/files") {
+      printFiles(fileContext);
+      rl.prompt();
+      continue;
+    }
+
+    if (command === "/clear-files") {
+      fileContext.clear();
+      console.log("Файловый контекст очищен.");
       rl.prompt();
       continue;
     }
