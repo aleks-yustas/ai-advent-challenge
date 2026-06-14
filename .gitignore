@@ -17,6 +17,7 @@ yarn-error.log*
 pids
 *.pid
 *.pid.lock
+data/history.json
 
 # Coverage
 coverage/
