@@ -16,6 +16,7 @@ export const agentConfig = {
     defaultStrategy: "full",
     slidingWindowMessages: 10,
     factsWindowMessages: 10,
+    autoBranchSimilarity: 0.18,
   },
   files: {
     maxFiles: 50,

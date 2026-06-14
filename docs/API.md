@@ -119,6 +119,9 @@
 - `setStrategy(strategy)` - переключает `full`, `sliding`, `facts` или `branching`.
 - `usesCompression()` - показывает, может ли стратегия использовать summary-компрессию.
 - `isBranching()` - проверяет активность branching-режима.
+- `isAutoBranching()` - проверяет, включена ли автоматическая маршрутизация веток.
+- `setAutoBranching(enabled)` - включает или выключает auto branching.
+- `routeUserMessage(content, defaultMessages)` - выбирает или создает ветку по теме сообщения.
 - `getActiveMessages(defaultMessages)` - возвращает основную историю или активную ветку.
 - `getContextMessages(messages)` - применяет выбранную стратегию к сообщениям.
 - `addMessage(role, content)` - добавляет сообщение в активную ветку.
@@ -129,6 +132,7 @@
 - `getFactsMessage()` - формирует facts-блок для LLM.
 - `createCheckpoint(messages)` - сохраняет точку ветвления.
 - `createBranch(name)` - создает ветку от сохраненного checkpoint.
+- `createAutoBranch(content, fallbackMessages, keywords)` - создает дочернюю тематическую ветку.
 - `switchBranch(name)` - переключает активную ветку.
 - `getBranches()` - возвращает список веток.
 - `getActiveBranch()` - возвращает активную ветку.
@@ -136,6 +140,9 @@
 - `reset()` - очищает стратегию, facts, checkpoint и ветки.
 - `extractFacts(content)` - достает простые facts из текста.
 - `normalizeBranchName(name)` - нормализует имя ветки.
+- `extractTopicKeywords(content)` - выделяет ключевые слова темы.
+- `similarity(left, right)` - считает похожесть темы и ветки.
+- `findBestBranch(keywords)` - ищет наиболее похожую ветку.
 
 ## `config/agent-config.js`
 

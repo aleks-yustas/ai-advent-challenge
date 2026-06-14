@@ -12,6 +12,8 @@ export class ContextStrategyService {
       facts: {},
       checkpoint: null,
       activeBranch: null,
+      autoBranching: false,
+      branchCounter: 0,
       branches: {},
     };
   }
@@ -29,6 +31,8 @@ export class ContextStrategyService {
           state.facts && typeof state.facts === "object" ? state.facts : {},
         checkpoint: state.checkpoint || null,
         activeBranch: state.activeBranch || null,
+        autoBranching: Boolean(state.autoBranching),
+        branchCounter: Number(state.branchCounter) || 0,
         branches:
           state.branches && typeof state.branches === "object"
             ? state.branches
@@ -71,6 +75,70 @@ export class ContextStrategyService {
 
   isBranching() {
     return this.state.strategy === "branching";
+  }
+
+  isAutoBranching() {
+    return this.state.autoBranching;
+  }
+
+  async setAutoBranching(enabled) {
+    this.state.autoBranching = enabled;
+
+    if (enabled) {
+      this.state.strategy = "branching";
+    }
+
+    await this.save();
+  }
+
+  async routeUserMessage(content, defaultMessages) {
+    if (!this.isBranching() || !this.isAutoBranching()) {
+      return {
+        action: "manual",
+        branch: this.getActiveBranch()?.name || null,
+      };
+    }
+
+    const keywords = this.extractTopicKeywords(content);
+
+    if (keywords.length === 0) {
+      await this.ensureActiveAutoBranch(defaultMessages, "general", keywords);
+      return {
+        action: "keep",
+        branch: this.state.activeBranch,
+      };
+    }
+
+    const match = this.findBestBranch(keywords);
+
+    if (match && match.score >= this.config.autoBranchSimilarity) {
+      this.state.activeBranch = match.branch.name;
+      match.branch.keywords = this.mergeKeywords(
+        match.branch.keywords,
+        keywords,
+      );
+      match.branch.topic = this.makeTopic(match.branch.keywords);
+      match.branch.updatedAt = new Date().toISOString();
+      await this.save();
+
+      return {
+        action: "switch",
+        branch: match.branch.name,
+        score: match.score,
+      };
+    }
+
+    const branch = await this.createAutoBranch(
+      content,
+      defaultMessages,
+      keywords,
+    );
+
+    return {
+      action: "create",
+      branch: branch.name,
+      parent: branch.parent,
+    };
   }
 
   getActiveMessages(defaultMessages) {
@@ -183,10 +251,49 @@ export class ContextStrategyService {
     const sourceMessages = this.state.checkpoint.messages;
     this.state.branches[branchName] = {
       name: branchName,
+      parent: null,
+      children: [],
+      topic: branchName,
+      keywords: this.extractTopicKeywords(branchName),
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
       messages: [...sourceMessages],
     };
+    this.state.activeBranch = branchName;
+    await this.save();
+    return this.state.branches[branchName];
+  }
+
+  async createAutoBranch(content, fallbackMessages, keywords) {
+    const parent = this.state.activeBranch;
+    const parentBranch = this.getActiveBranch();
+    const sourceMessages = parentBranch
+      ? parentBranch.messages
+      : this.state.checkpoint?.messages || fallbackMessages;
+    const topic = this.makeTopic(keywords) || "topic";
+    const branchName = this.nextAutoBranchName(topic);
+
+    this.state.branches[branchName] = {
+      name: branchName,
+      parent,
+      children: [],
+      topic,
+      keywords,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      messages: [...sourceMessages],
+      trigger: content,
+    };
+
+    if (parent && this.state.branches[parent]) {
+      this.state.branches[parent].children = [
+        ...new Set([
+          ...(this.state.branches[parent].children || []),
+          branchName,
+        ]),
+      ];
+    }
+
     this.state.activeBranch = branchName;
     await this.save();
     return this.state.branches[branchName];
@@ -208,6 +315,9 @@ export class ContextStrategyService {
     return Object.values(this.state.branches).map((branch) => {
       return {
         name: branch.name,
+        parent: branch.parent || null,
+        topic: branch.topic || branch.name,
+        children: branch.children?.length || 0,
         messages: branch.messages.length,
         active: branch.name === this.state.activeBranch,
         updatedAt: branch.updatedAt,
@@ -234,6 +344,7 @@ export class ContextStrategyService {
       facts: Object.keys(this.state.facts).length,
       branches: Object.keys(this.state.branches).length,
       activeBranch: this.state.activeBranch,
+      autoBranching: this.state.autoBranching,
       checkpointMessages: this.state.checkpoint?.messages.length || 0,
       checkpointCreatedAt: this.state.checkpoint?.createdAt || null,
       sourceMessages: activeMessages.length,
@@ -247,6 +358,8 @@ export class ContextStrategyService {
       facts: {},
       checkpoint: null,
       activeBranch: null,
+      autoBranching: false,
+      branchCounter: 0,
       branches: {},
     };
     await this.save();
@@ -324,5 +437,104 @@ export class ContextStrategyService {
 
   normalizeBranchName(name) {
     return String(name).trim().replace(/\s+/g, "-");
+  }
+
+  async ensureActiveAutoBranch(defaultMessages, topic, keywords) {
+    if (this.getActiveBranch()) {
+      return;
+    }
+
+    const branchName = this.nextAutoBranchName(topic);
+    this.state.branches[branchName] = {
+      name: branchName,
+      parent: null,
+      children: [],
+      topic,
+      keywords,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      messages: [...defaultMessages],
+    };
+    this.state.activeBranch = branchName;
+    await this.save();
+  }
+
+  findBestBranch(keywords) {
+    let best = null;
+
+    for (const branch of Object.values(this.state.branches)) {
+      const score = this.similarity(keywords, branch.keywords || []);
+
+      if (!best || score > best.score) {
+        best = {
+          branch,
+          score,
+        };
+      }
+    }
+
+    return best;
+  }
+
+  extractTopicKeywords(content) {
+    const stopWords = new Set([
+      "это",
+      "как",
+      "что",
+      "для",
+      "или",
+      "про",
+      "при",
+      "без",
+      "надо",
+      "нужно",
+      "хочу",
+      "давай",
+      "сделай",
+      "расскажи",
+      "поясни",
+      "the",
+      "and",
+      "with",
+      "from",
+    ]);
+
+    return [
+      ...new Set(
+        String(content)
+          .toLowerCase()
+          .match(/[\p{L}\p{N}_-]{4,}/gu)
+          ?.filter((word) => !stopWords.has(word)) || [],
+      ),
+    ].slice(0, 12);
+  }
+
+  similarity(left, right) {
+    if (left.length === 0 || right.length === 0) {
+      return 0;
+    }
+
+    const leftSet = new Set(left);
+    const rightSet = new Set(right);
+    const intersection = [...leftSet].filter((word) => rightSet.has(word));
+    const union = new Set([...leftSet, ...rightSet]);
+    return intersection.length / union.size;
+  }
+
+  mergeKeywords(oldKeywords = [], newKeywords = []) {
+    return [...new Set([...oldKeywords, ...newKeywords])].slice(0, 16);
+  }
+
+  makeTopic(keywords) {
+    return keywords.slice(0, 3).join("-");
+  }
+
+  nextAutoBranchName(topic) {
+    this.state.branchCounter += 1;
+    const safeTopic = this.normalizeBranchName(topic || "topic")
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}_-]/gu, "")
+      .slice(0, 40);
+    return `auto-${this.state.branchCounter}-${safeTopic || "topic"}`;
   }
 }

@@ -21,6 +21,10 @@ export class AssistantAgent {
 
   async chat(prompt) {
     await this.contextStrategy.updateFactsFromUser(prompt);
+    const branchRoute = await this.contextStrategy.routeUserMessage(
+      prompt,
+      this.history.getMessages(),
+    );
 
     if (this.contextStrategy.isBranching()) {
       await this.contextStrategy.addMessage("user", prompt);
@@ -71,6 +75,7 @@ export class AssistantAgent {
         answer: result.text,
         preflight,
         usage: result.usage,
+        branchRoute,
       };
     } catch (error) {
       await this.tokenAccounting.recordFailure({

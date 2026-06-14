@@ -60,6 +60,8 @@ function printHelp() {
   console.log("/branch create <name> Создать ветку");
   console.log("/branch switch <name> Переключить ветку");
   console.log("/branch list Список веток");
+  console.log("/branch graph Граф веток");
+  console.log("/branch auto on|off Автопереключение веток по теме");
   console.log("/attach-file <path> Подключить файл");
   console.log("/attach-folder <path> Подключить папку");
   console.log("/files     Подключенные файлы");
@@ -206,6 +208,7 @@ function printContextStrategy(contextStrategy, history) {
   console.log(`Facts: ${stats.facts}`);
   console.log(`Branches: ${stats.branches}`);
   console.log(`Active branch: ${stats.activeBranch || "-"}`);
+  console.log(`Auto branching: ${stats.autoBranching ? "on" : "off"}`);
   console.log(`Checkpoint messages: ${stats.checkpointMessages}`);
   console.log("");
 }
@@ -240,10 +243,48 @@ function printBranches(contextStrategy) {
   for (const branch of branches) {
     const marker = branch.active ? "*" : " ";
     console.log(
-      `${marker} ${branch.name} | messages: ${branch.messages} | updated: ${branch.updatedAt}`,
+      `${marker} ${branch.name} | topic: ${branch.topic} | parent: ${branch.parent || "-"} | children: ${branch.children} | messages: ${branch.messages}`,
     );
   }
   console.log("");
+}
+
+function printBranchGraph(contextStrategy) {
+  const branches = contextStrategy.getBranches();
+
+  if (branches.length === 0) {
+    console.log("Ветки не созданы.");
+    return;
+  }
+
+  console.log("");
+  console.log("=== Branch Graph ===");
+  for (const branch of branches) {
+    const marker = branch.active ? "*" : " ";
+    console.log(
+      `${marker} ${branch.parent || "root"} -> ${branch.name} (${branch.topic})`,
+    );
+  }
+  console.log("");
+}
+
+function printBranchRoute(route) {
+  if (!route || route.action === "manual" || route.action === "keep") {
+    return;
+  }
+
+  if (route.action === "switch") {
+    console.log(
+      `Ветка переключена по теме: ${route.branch} (score ${route.score.toFixed(2)}).`,
+    );
+    return;
+  }
+
+  if (route.action === "create") {
+    console.log(
+      `Создана новая тематическая ветка: ${route.branch} (parent: ${route.parent || "root"}).`,
+    );
+  }
 }
 
 function printUsage({
@@ -619,6 +660,29 @@ async function main() {
       continue;
     }
 
+    if (command === "/branch graph") {
+      printBranchGraph(contextStrategy);
+      rl.prompt();
+      continue;
+    }
+
+    if (command === "/branch auto on") {
+      await contextStrategy.setAutoBranching(true);
+      await compression.setEnabled(false);
+      console.log("Auto branching включен.");
+      printContextStrategy(contextStrategy, history);
+      rl.prompt();
+      continue;
+    }
+
+    if (command === "/branch auto off") {
+      await contextStrategy.setAutoBranching(false);
+      console.log("Auto branching выключен.");
+      printContextStrategy(contextStrategy, history);
+      rl.prompt();
+      continue;
+    }
+
     if (command === "/compression") {
       printCompression(compression, history);
       rl.prompt();
@@ -750,6 +814,7 @@ async function main() {
       console.log("");
       console.log(result.answer);
       console.log("");
+      printBranchRoute(result.branchRoute);
       printAnswerUsage(result.preflight, tokenAccounting.getLastRecord());
       console.log("");
     } catch (error) {
