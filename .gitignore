@@ -20,6 +20,7 @@ pids
 data/history.json
 data/usage.json
 data/compression.json
+data/
 
 # Coverage
 coverage/
