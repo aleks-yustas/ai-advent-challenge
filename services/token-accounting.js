@@ -32,15 +32,25 @@ export class TokenAccountingService {
     prompt,
     systemPrompt,
     historyMessages,
+    rawHistoryMessages,
     fileContextMessage,
     messages,
   }) {
     const currentRequestTokens = this.estimateTextTokens(prompt);
+    const currentRequestMessageTokens = prompt
+      ? this.estimateMessageTokens({
+          role: "user",
+          content: prompt,
+        })
+      : 0;
     const systemPromptTokens = this.estimateMessageTokens({
       role: "system",
       content: systemPrompt,
     });
     const historyTokens = this.estimateMessagesTokens(historyMessages);
+    const rawHistoryTokens = rawHistoryMessages
+      ? this.estimateMessagesTokens(rawHistoryMessages)
+      : historyTokens + currentRequestMessageTokens;
     const fileContextTokens = fileContextMessage
       ? this.estimateMessageTokens(fileContextMessage)
       : 0;
@@ -48,7 +58,13 @@ export class TokenAccountingService {
 
     return {
       currentRequestTokens,
+      currentRequestMessageTokens,
       historyTokens,
+      rawHistoryTokens,
+      compressionSavedTokens: Math.max(
+        rawHistoryTokens - historyTokens - currentRequestMessageTokens,
+        0,
+      ),
       fileContextTokens,
       systemPromptTokens,
       estimatedInputTokens,

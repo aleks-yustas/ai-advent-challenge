@@ -5,7 +5,12 @@ export const agentConfig = {
   promptFile: "config/system-prompt.md",
   historyFile: "data/history.json",
   usageFile: "data/usage.json",
+  compressionFile: "data/compression.json",
   contextLimitTokens: 128_000,
+  compression: {
+    recentMessages: 10,
+    chunkSize: 10,
+  },
   files: {
     maxFiles: 50,
     maxFileBytes: 2_000_000,

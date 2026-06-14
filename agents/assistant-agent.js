@@ -6,6 +6,7 @@ export class AssistantAgent {
     llm,
     tokenAccounting,
     fileContext,
+    compression,
   }) {
     this.config = config;
     this.systemPrompt = systemPrompt;
@@ -13,18 +14,25 @@ export class AssistantAgent {
     this.llm = llm;
     this.tokenAccounting = tokenAccounting;
     this.fileContext = fileContext;
+    this.compression = compression;
   }
 
   async chat(prompt) {
     const historyBeforeRequest = this.history.getMessages();
     this.history.addUser(prompt);
     await this.history.save();
+    await this.compression.ensureCompressed(this.history.getMessages());
 
     const messages = this.buildContext();
+    const fullHistoryMessages = this.history.getMessages();
+    const contextHistoryMessages =
+      this.compression.getContextMessages(fullHistoryMessages);
+    const contextHistoryBeforeRequest = contextHistoryMessages.slice(0, -1);
     const preflight = this.tokenAccounting.inspectRequest({
       prompt,
       systemPrompt: this.systemPrompt,
-      historyMessages: historyBeforeRequest,
+      historyMessages: contextHistoryBeforeRequest,
+      rawHistoryMessages: fullHistoryMessages,
       fileContextMessage: this.fileContext.getContextMessage(),
       messages,
     });
@@ -73,7 +81,9 @@ export class AssistantAgent {
       messages.push(fileContextMessage);
     }
 
-    messages.push(...this.history.getMessages());
+    messages.push(
+      ...this.compression.getContextMessages(this.history.getMessages()),
+    );
 
     return messages;
   }

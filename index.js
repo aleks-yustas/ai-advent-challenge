@@ -6,6 +6,7 @@ import { stdin as input, stdout as output } from "node:process";
 import { resolve } from "node:path";
 import { AssistantAgent } from "./agents/assistant-agent.js";
 import { agentConfig } from "./config/agent-config.js";
+import { CompressionService } from "./services/compression.js";
 import { FileContextService } from "./services/file-context.js";
 import { HistoryService } from "./services/history.js";
 import { LlmService } from "./services/llm.js";
@@ -18,6 +19,7 @@ const startedAt = new Date();
 const promptPath = resolve(agentConfig.promptFile);
 const historyPath = resolve(agentConfig.historyFile);
 const usagePath = resolve(agentConfig.usageFile);
+const compressionPath = resolve(agentConfig.compressionFile);
 
 function formatDate(date) {
   const pad = (value) => String(value).padStart(2, "0");
@@ -43,6 +45,10 @@ function printHelp() {
   console.log("/stats     Статистика");
   console.log("/usage     Токены и стоимость");
   console.log("/clear-usage Очистить статистику токенов");
+  console.log("/compression Состояние сжатия истории");
+  console.log("/compression on|off Включить или выключить сжатие");
+  console.log("/compression rebuild Пересобрать summary");
+  console.log("/compression reset Очистить summary");
   console.log("/attach-file <path> Подключить файл");
   console.log("/attach-folder <path> Подключить папку");
   console.log("/files     Подключенные файлы");
@@ -56,9 +62,17 @@ function formatRub(value) {
   return `${value.toFixed(6)} ₽`;
 }
 
-function printInfo({ config, role, history, tokenAccounting, fileContext }) {
+function printInfo({
+  config,
+  role,
+  history,
+  tokenAccounting,
+  fileContext,
+  compression,
+}) {
   const pricing = tokenAccounting.getPricingFor(config.model);
   const fileStats = fileContext.getStats();
+  const compressionStats = compression.getStats(history.getMessages());
 
   console.log("");
   console.log("=== Agent Info ===");
@@ -71,6 +85,8 @@ function printInfo({ config, role, history, tokenAccounting, fileContext }) {
   console.log("Role:");
   console.log(role);
   console.log(`History messages: ${history.getMessages().length}`);
+  console.log(`Compression: ${compressionStats.enabled ? "on" : "off"}`);
+  console.log(`Summary version: ${compressionStats.summaryVersion}`);
   console.log(`Attached files: ${fileStats.files}`);
   console.log(`Attached file tokens estimate: ${fileStats.estimatedTokens}`);
   console.log("Pricing:");
@@ -142,16 +158,44 @@ function printFiles(fileContext) {
   console.log("");
 }
 
-function printUsage({ tokenAccounting, systemPrompt, history, fileContext }) {
+function printCompression(compression, history) {
+  const stats = compression.getStats(history.getMessages());
+
+  console.log("");
+  console.log("=== Compression ===");
+  console.log(`Mode: ${stats.enabled ? "on" : "off"}`);
+  console.log(`Recent messages kept: ${stats.recentMessages}`);
+  console.log(`Chunk size: ${stats.chunkSize}`);
+  console.log(`Total history messages: ${stats.totalMessages}`);
+  console.log(`Summarized messages: ${stats.summarizedMessageCount}`);
+  console.log(`Has summary: ${stats.hasSummary ? "yes" : "no"}`);
+  console.log(`Summary version: ${stats.summaryVersion}`);
+  console.log(`Raw history tokens: ${stats.rawHistoryTokens}`);
+  console.log(`Compressed history tokens: ${stats.compressedHistoryTokens}`);
+  console.log(`Summary tokens: ${stats.summaryTokens}`);
+  console.log(`Estimated saved tokens: ${stats.savedTokens}`);
+  console.log("");
+}
+
+function printUsage({
+  tokenAccounting,
+  systemPrompt,
+  history,
+  fileContext,
+  compression,
+}) {
   const summary = tokenAccounting.getSummary();
   const records = tokenAccounting.getRecords();
   const last = tokenAccounting.getLastRecord();
   const historyMessages = history.getMessages();
+  const contextHistoryMessages =
+    compression.getContextMessages(historyMessages);
   const fileContextMessage = fileContext.getContextMessage();
   const currentContext = tokenAccounting.inspectRequest({
     prompt: "",
     systemPrompt,
-    historyMessages,
+    historyMessages: contextHistoryMessages,
+    rawHistoryMessages: historyMessages,
     fileContextMessage,
     messages: [
       {
@@ -159,7 +203,7 @@ function printUsage({ tokenAccounting, systemPrompt, history, fileContext }) {
         content: systemPrompt,
       },
       ...(fileContextMessage ? [fileContextMessage] : []),
-      ...historyMessages,
+      ...contextHistoryMessages,
     ],
   });
 
@@ -176,9 +220,14 @@ function printUsage({ tokenAccounting, systemPrompt, history, fileContext }) {
   console.log("");
   console.log("=== Current Context Estimate ===");
   console.log(`History messages: ${historyMessages.length}`);
+  console.log(`Compression: ${compression.isEnabled() ? "on" : "off"}`);
   console.log(`System prompt tokens: ${currentContext.systemPromptTokens}`);
   console.log(`File context tokens: ${currentContext.fileContextTokens}`);
   console.log(`History tokens: ${currentContext.historyTokens}`);
+  console.log(`Raw history tokens: ${currentContext.rawHistoryTokens}`);
+  console.log(
+    `Compression saved tokens: ${currentContext.compressionSavedTokens}`,
+  );
   console.log(`Context estimate: ${currentContext.estimatedInputTokens}`);
   console.log(`Context limit: ${currentContext.contextLimitTokens}`);
   console.log(
@@ -204,6 +253,10 @@ function printUsage({ tokenAccounting, systemPrompt, history, fileContext }) {
   );
   console.log(`File context tokens: ${last.usage?.fileContextTokens || 0}`);
   console.log(`History tokens: ${last.usage?.historyTokens || 0}`);
+  console.log(`Raw history tokens: ${last.preflight?.rawHistoryTokens || 0}`);
+  console.log(
+    `Compression saved tokens: ${last.preflight?.compressionSavedTokens || 0}`,
+  );
   console.log(`System prompt tokens: ${last.usage?.systemPromptTokens || 0}`);
   console.log(`Input tokens: ${last.usage?.inputTokens || 0}`);
   console.log(`Output tokens: ${last.usage?.outputTokens || 0}`);
@@ -271,6 +324,14 @@ async function main() {
     model: agentConfig.model,
   });
 
+  const compression = new CompressionService({
+    statePath: compressionPath,
+    config: agentConfig.compression,
+    llm,
+    tokenAccounting,
+  });
+  await compression.load();
+
   const agent = new AssistantAgent({
     config: agentConfig,
     systemPrompt,
@@ -278,6 +339,7 @@ async function main() {
     llm,
     tokenAccounting,
     fileContext,
+    compression,
   });
 
   const rl = readline.createInterface({
@@ -324,6 +386,7 @@ async function main() {
         history,
         tokenAccounting,
         fileContext,
+        compression,
       });
       rl.prompt();
       continue;
@@ -347,7 +410,46 @@ async function main() {
         systemPrompt,
         history,
         fileContext,
+        compression,
       });
+      rl.prompt();
+      continue;
+    }
+
+    if (command === "/compression") {
+      printCompression(compression, history);
+      rl.prompt();
+      continue;
+    }
+
+    if (command === "/compression on") {
+      await compression.setEnabled(true);
+      await compression.ensureCompressed(history.getMessages());
+      printCompression(compression, history);
+      rl.prompt();
+      continue;
+    }
+
+    if (command === "/compression off") {
+      await compression.setEnabled(false);
+      printCompression(compression, history);
+      rl.prompt();
+      continue;
+    }
+
+    if (command === "/compression reset") {
+      await compression.reset();
+      console.log("Summary очищен.");
+      printCompression(compression, history);
+      rl.prompt();
+      continue;
+    }
+
+    if (command === "/compression rebuild") {
+      await compression.reset();
+      await compression.ensureCompressed(history.getMessages());
+      console.log("Summary пересобран.");
+      printCompression(compression, history);
       rl.prompt();
       continue;
     }
@@ -421,6 +523,7 @@ async function main() {
 
     if (command === "/clear") {
       await history.clear();
+      await compression.reset();
       console.log("История очищена.");
       rl.prompt();
       continue;
