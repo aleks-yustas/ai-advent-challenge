@@ -167,14 +167,20 @@ export class ContextStrategyService {
     await this.save();
   }
 
-  async createBranch(name, fallbackMessages) {
+  async createBranch(name) {
     const branchName = this.normalizeBranchName(name);
 
     if (!branchName) {
       throw new Error("Укажите имя ветки.");
     }
 
-    const sourceMessages = this.state.checkpoint?.messages || fallbackMessages;
+    if (!this.state.checkpoint) {
+      throw new Error(
+        "Сначала сохраните checkpoint командой /branch checkpoint.",
+      );
+    }
+
+    const sourceMessages = this.state.checkpoint.messages;
     this.state.branches[branchName] = {
       name: branchName,
       createdAt: new Date().toISOString(),
@@ -229,6 +235,7 @@ export class ContextStrategyService {
       branches: Object.keys(this.state.branches).length,
       activeBranch: this.state.activeBranch,
       checkpointMessages: this.state.checkpoint?.messages.length || 0,
+      checkpointCreatedAt: this.state.checkpoint?.createdAt || null,
       sourceMessages: activeMessages.length,
       contextMessages: contextMessages.length,
     };
@@ -282,6 +289,34 @@ export class ContextStrategyService {
     );
     if (decisionMatch) {
       facts.decision = decisionMatch[1].trim();
+    }
+
+    const budgetMatch = text.match(
+      /(?:бюджет|стоимость|цена)\s*[:\-]?\s+([^.!?\n]+)/iu,
+    );
+    if (budgetMatch) {
+      facts.budget = budgetMatch[1].trim();
+    }
+
+    const deadlineMatch = text.match(
+      /(?:срок|дедлайн|deadline)\s*[:\-]?\s+([^.!?\n]+)/iu,
+    );
+    if (deadlineMatch) {
+      facts.deadline = deadlineMatch[1].trim();
+    }
+
+    const stackMatch = text.match(
+      /(?:стек|stack|технологии)\s*[:\-]?\s+([^.!?\n]+)/iu,
+    );
+    if (stackMatch) {
+      facts.stack = stackMatch[1].trim();
+    }
+
+    const requirementMatch = text.match(
+      /(?:требование|требования)\s*[:\-]?\s+([^.!?\n]+)/iu,
+    );
+    if (requirementMatch) {
+      facts.requirement = requirementMatch[1].trim();
     }
 
     return facts;

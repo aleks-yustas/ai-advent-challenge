@@ -5,11 +5,18 @@ import { randomUUID } from "node:crypto";
 const DEFAULT_MESSAGE_OVERHEAD_TOKENS = 4;
 
 export class TokenAccountingService {
-  constructor({ usagePath, model, pricing, contextLimitTokens }) {
+  constructor({
+    usagePath,
+    model,
+    pricing,
+    estimatedContextLimitTokens,
+    contextLimitTokens,
+  }) {
     this.usagePath = usagePath;
     this.model = model;
     this.pricing = pricing;
-    this.contextLimitTokens = contextLimitTokens;
+    this.estimatedContextLimitTokens =
+      estimatedContextLimitTokens || contextLimitTokens;
     this.records = [];
   }
 
@@ -68,12 +75,12 @@ export class TokenAccountingService {
       fileContextTokens,
       systemPromptTokens,
       estimatedInputTokens,
-      contextLimitTokens: this.contextLimitTokens,
+      contextLimitTokens: this.estimatedContextLimitTokens,
       estimatedTokensBeforeOverflow: Math.max(
-        this.contextLimitTokens - estimatedInputTokens,
+        this.estimatedContextLimitTokens - estimatedInputTokens,
         0,
       ),
-      isLikelyOverflow: estimatedInputTokens > this.contextLimitTokens,
+      isLikelyOverflow: estimatedInputTokens > this.estimatedContextLimitTokens,
     };
   }
 

@@ -180,7 +180,7 @@ export class CompressionService {
       this.formatChunk(chunk, start),
     ].join("\n");
 
-    const result = await this.llm.generate([
+    const messages = [
       {
         role: "system",
         content: SUMMARY_SYSTEM_PROMPT,
@@ -189,7 +189,25 @@ export class CompressionService {
         role: "user",
         content: payload,
       },
-    ]);
+    ];
+
+    const result = await this.llm.generate(messages);
+    const preflight = this.tokenAccounting.inspectRequest({
+      prompt: payload,
+      systemPrompt: SUMMARY_SYSTEM_PROMPT,
+      historyMessages: [],
+      rawHistoryMessages: chunk,
+      fileContextMessage: null,
+      messages,
+    });
+
+    await this.tokenAccounting.recordSuccess({
+      model: this.llm.model,
+      prompt: `summary update ${start + 1}-${end}`,
+      responseText: result.text,
+      usage: result.usage,
+      preflight,
+    });
 
     return {
       range: {

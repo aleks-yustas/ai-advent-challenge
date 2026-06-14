@@ -92,7 +92,9 @@ function printInfo({
   console.log(`Name: ${config.name}`);
   console.log(`Version: ${config.version}`);
   console.log(`Model: ${config.model}`);
-  console.log(`Context limit: ${config.contextLimitTokens} tokens`);
+  console.log(
+    `Estimated context limit: ${config.estimatedContextLimitTokens} tokens`,
+  );
   console.log("Prompt file:");
   console.log(config.promptFile);
   console.log("Role:");
@@ -295,12 +297,18 @@ function printUsage({
     `Compression: ${contextStrategy.usesCompression() && compression.isEnabled() ? "on" : "off"}`,
   );
   console.log(`System prompt tokens: ${currentContext.systemPromptTokens}`);
-  console.log(`File context tokens: ${currentContext.fileContextTokens}`);
-  console.log(`History tokens: ${currentContext.historyTokens}`);
-  console.log(`Raw history tokens: ${currentContext.rawHistoryTokens}`);
-  console.log(`Context saved tokens: ${currentContext.compressionSavedTokens}`);
+  console.log(
+    `File context tokens estimate: ${currentContext.fileContextTokens}`,
+  );
+  console.log(`History tokens estimate: ${currentContext.historyTokens}`);
+  console.log(
+    `Raw history tokens estimate: ${currentContext.rawHistoryTokens}`,
+  );
+  console.log(
+    `Context saved tokens estimate: ${currentContext.compressionSavedTokens}`,
+  );
   console.log(`Context estimate: ${currentContext.estimatedInputTokens}`);
-  console.log(`Context limit: ${currentContext.contextLimitTokens}`);
+  console.log(`Estimated context limit: ${currentContext.contextLimitTokens}`);
   console.log(
     `Tokens before limit: ${currentContext.estimatedTokensBeforeOverflow}`,
   );
@@ -322,11 +330,15 @@ function printUsage({
   console.log(
     `Current request tokens: ${last.usage?.currentRequestTokens || 0}`,
   );
-  console.log(`File context tokens: ${last.usage?.fileContextTokens || 0}`);
-  console.log(`History tokens: ${last.usage?.historyTokens || 0}`);
-  console.log(`Raw history tokens: ${last.preflight?.rawHistoryTokens || 0}`);
   console.log(
-    `Context saved tokens: ${last.preflight?.compressionSavedTokens || 0}`,
+    `File context tokens estimate: ${last.usage?.fileContextTokens || 0}`,
+  );
+  console.log(`History tokens estimate: ${last.usage?.historyTokens || 0}`);
+  console.log(
+    `Raw history tokens estimate: ${last.preflight?.rawHistoryTokens || 0}`,
+  );
+  console.log(
+    `Context saved tokens estimate: ${last.preflight?.compressionSavedTokens || 0}`,
   );
   console.log(`System prompt tokens: ${last.usage?.systemPromptTokens || 0}`);
   console.log(`Input tokens: ${last.usage?.inputTokens || 0}`);
@@ -355,7 +367,7 @@ function printUsage({
 function printAnswerUsage(preflight, lastRecord) {
   if (preflight.isLikelyOverflow) {
     console.log(
-      `Предупреждение: оценка контекста ${preflight.estimatedInputTokens} токенов выше лимита ${preflight.contextLimitTokens}. API может вернуть ошибку переполнения.`,
+      `Предупреждение: оценка контекста ${preflight.estimatedInputTokens} токенов выше локальной оценки лимита ${preflight.contextLimitTokens}. API может вернуть ошибку переполнения.`,
     );
   }
 
@@ -379,7 +391,7 @@ async function main() {
     usagePath,
     model: agentConfig.model,
     pricing: agentConfig.pricing,
-    contextLimitTokens: agentConfig.contextLimitTokens,
+    estimatedContextLimitTokens: agentConfig.estimatedContextLimitTokens,
   });
   await tokenAccounting.load();
 
@@ -559,7 +571,9 @@ async function main() {
     }
 
     if (command === "/branch checkpoint") {
-      await contextStrategy.createCheckpoint(history.getMessages());
+      await contextStrategy.createCheckpoint(
+        contextStrategy.getActiveMessages(history.getMessages()),
+      );
       console.log("Checkpoint сохранен.");
       rl.prompt();
       continue;
@@ -569,10 +583,7 @@ async function main() {
       const name = command.slice("/branch create ".length).trim();
 
       try {
-        const branch = await contextStrategy.createBranch(
-          name,
-          history.getMessages(),
-        );
+        const branch = await contextStrategy.createBranch(name);
         await contextStrategy.setStrategy("branching");
         console.log(
           `Ветка создана и активирована: ${branch.name} (${branch.messages.length} messages).`,
@@ -615,6 +626,7 @@ async function main() {
     }
 
     if (command === "/compression on") {
+      await contextStrategy.setStrategy("full");
       await compression.setEnabled(true);
       await compression.ensureCompressed(history.getMessages());
       printCompression(compression, history);
@@ -746,7 +758,7 @@ async function main() {
 
       if (lastRecord?.status === "failure") {
         console.error(
-          `Оценка input перед ошибкой: ${lastRecord.preflight.estimatedInputTokens} токенов из лимита ${lastRecord.preflight.contextLimitTokens}.`,
+          `Оценка input перед ошибкой: ${lastRecord.preflight.estimatedInputTokens} токенов из локальной оценки лимита ${lastRecord.preflight.contextLimitTokens}.`,
         );
       }
     }

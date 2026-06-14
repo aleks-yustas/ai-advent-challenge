@@ -128,7 +128,7 @@
 - `getFacts()` - возвращает facts.
 - `getFactsMessage()` - формирует facts-блок для LLM.
 - `createCheckpoint(messages)` - сохраняет точку ветвления.
-- `createBranch(name, fallbackMessages)` - создает ветку от checkpoint или текущей истории.
+- `createBranch(name)` - создает ветку от сохраненного checkpoint.
 - `switchBranch(name)` - переключает активную ветку.
 - `getBranches()` - возвращает список веток.
 - `getActiveBranch()` - возвращает активную ветку.
@@ -145,7 +145,7 @@
 
 - `name`, `version`, `model` - метаданные.
 - `promptFile`, `historyFile`, `usageFile`, `compressionFile` - пути runtime-файлов.
-- `contextLimitTokens` - локальная оценка лимита контекста.
+- `estimatedContextLimitTokens` - локальная оценка лимита контекста.
 - `compression` - размер окна свежих сообщений и размер блока для summary.
 - `contextStrategies` - настройки окон для `sliding` и `facts`.
 - `files` - лимиты и поддерживаемые расширения файлов.

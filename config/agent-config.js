@@ -7,7 +7,7 @@ export const agentConfig = {
   usageFile: "data/usage.json",
   compressionFile: "data/compression.json",
   contextStrategyFile: "data/context-strategy.json",
-  contextLimitTokens: 128_000,
+  estimatedContextLimitTokens: 128_000,
   compression: {
     recentMessages: 10,
     chunkSize: 10,
