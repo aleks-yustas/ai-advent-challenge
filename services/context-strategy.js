@@ -118,6 +118,11 @@ export class ContextStrategyService {
         keywords,
       );
       match.branch.topic = this.makeTopic(match.branch.keywords);
+      match.branch.systemPrompt = this.createBranchSystemPrompt({
+        topic: match.branch.topic,
+        keywords: match.branch.keywords,
+        trigger: content,
+      });
       match.branch.updatedAt = new Date().toISOString();
       await this.save();
 
@@ -244,6 +249,11 @@ export class ContextStrategyService {
       children: [],
       topic,
       keywords,
+      systemPrompt: this.createBranchSystemPrompt({
+        topic,
+        keywords,
+        trigger: content,
+      }),
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
       messages: [...sourceMessages],
@@ -270,6 +280,7 @@ export class ContextStrategyService {
         name: branch.name,
         parent: branch.parent || null,
         topic: branch.topic || branch.name,
+        hasSystemPrompt: Boolean(branch.systemPrompt),
         children: branch.children?.length || 0,
         messages: branch.messages.length,
         active: branch.name === this.state.activeBranch,
@@ -284,6 +295,43 @@ export class ContextStrategyService {
     }
 
     return this.state.branches[this.state.activeBranch] || null;
+  }
+
+  getActiveSystemPrompt(baseSystemPrompt) {
+    const branchPrompt = this.getActiveBranchSystemPrompt();
+
+    if (!branchPrompt) {
+      return baseSystemPrompt;
+    }
+
+    return [
+      baseSystemPrompt,
+      "",
+      "## Активная тематическая ветка",
+      branchPrompt,
+    ].join("\n");
+  }
+
+  getActiveBranchSystemPrompt() {
+    if (!this.isBranching() || !this.isAutoBranching()) {
+      return null;
+    }
+
+    const branch = this.getActiveBranch();
+
+    if (!branch) {
+      return null;
+    }
+
+    if (!branch.systemPrompt) {
+      branch.systemPrompt = this.createBranchSystemPrompt({
+        topic: branch.topic || branch.name,
+        keywords: branch.keywords || [],
+        trigger: branch.trigger || "",
+      });
+    }
+
+    return branch.systemPrompt;
   }
 
   getCurrentTopicLabel() {
@@ -411,6 +459,11 @@ export class ContextStrategyService {
       children: [],
       topic,
       keywords,
+      systemPrompt: this.createBranchSystemPrompt({
+        topic,
+        keywords,
+        trigger: "",
+      }),
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
       messages: [...defaultMessages],
@@ -487,6 +540,23 @@ export class ContextStrategyService {
 
   makeTopic(keywords) {
     return keywords.slice(0, 2).join("-");
+  }
+
+  createBranchSystemPrompt({ topic, keywords, trigger }) {
+    const topicLabel = this.formatTopicLabel(topic) || "general";
+    const keywordLine =
+      keywords.length > 0 ? keywords.slice(0, 8).join(", ") : topicLabel;
+    const triggerLine = trigger ? `Стартовый запрос ветки: ${trigger}` : null;
+
+    return [
+      `Текущая тема диалога: ${topicLabel}.`,
+      `Ключевые слова темы: ${keywordLine}.`,
+      "Отвечай с учетом контекста этой тематической ветки.",
+      "Не смешивай детали из других веток, если пользователь явно не связывает темы.",
+      triggerLine,
+    ]
+      .filter(Boolean)
+      .join("\n");
   }
 
   formatTopicLabel(topic) {

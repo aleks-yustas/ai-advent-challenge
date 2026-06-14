@@ -11,6 +11,7 @@
 - `constructor(...)` - получает конфиг, system prompt, историю, LLM, учет токенов, файловый контекст и компрессию.
 - `chat(prompt)` - сохраняет запрос пользователя, при необходимости сжимает историю, вызывает LLM, сохраняет ответ и usage.
 - `buildContext()` - собирает массив сообщений для LLM: system prompt, файлы, summary/история.
+- `getEffectiveSystemPrompt()` - возвращает базовый system prompt с тематическим prompt активной ветки, если включен `branching`.
 
 ## `services/llm.js`
 
@@ -133,6 +134,8 @@
 - `createAutoBranch(content, fallbackMessages, keywords)` - создает дочернюю тематическую ветку.
 - `getBranches()` - возвращает список веток.
 - `getActiveBranch()` - возвращает активную ветку.
+- `getActiveSystemPrompt(baseSystemPrompt)` - добавляет prompt активной ветки к базовому system prompt.
+- `getActiveBranchSystemPrompt()` - возвращает system prompt активной ветки.
 - `getCurrentTopicLabel()` - возвращает короткую метку текущей темы для CLI-вывода.
 - `getStats(defaultMessages)` - статистика стратегии, facts и веток.
 - `reset()` - очищает стратегию, facts и ветки.
@@ -141,6 +144,7 @@
 - `extractTopicKeywords(content)` - выделяет ключевые слова темы.
 - `similarity(left, right)` - считает похожесть темы и ветки.
 - `findBestBranch(keywords)` - ищет наиболее похожую ветку.
+- `createBranchSystemPrompt(...)` - формирует тематический system prompt для ветки.
 
 ## `config/agent-config.js`
 

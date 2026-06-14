@@ -238,8 +238,9 @@ function printBranchGraph(contextStrategy) {
   console.log("=== Branch Graph ===");
   for (const branch of branches) {
     const marker = branch.active ? "*" : " ";
+    const promptMarker = branch.hasSystemPrompt ? "prompt:on" : "prompt:off";
     console.log(
-      `${marker} ${branch.parent || "root"} -> ${branch.name} (${branch.topic})`,
+      `${marker} ${branch.parent || "root"} -> ${branch.name} (${branch.topic}, ${promptMarker})`,
     );
   }
   console.log("");

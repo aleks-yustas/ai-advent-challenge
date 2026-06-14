@@ -41,12 +41,13 @@ export class AssistantAgent {
     const fullHistoryMessages = this.contextStrategy.getActiveMessages(
       this.history.getMessages(),
     );
+    const effectiveSystemPrompt = this.getEffectiveSystemPrompt();
     const contextHistoryMessages =
       this.getContextHistoryMessages(fullHistoryMessages);
     const contextHistoryBeforeRequest = contextHistoryMessages.slice(0, -1);
     const preflight = this.tokenAccounting.inspectRequest({
       prompt,
-      systemPrompt: this.systemPrompt,
+      systemPrompt: effectiveSystemPrompt,
       historyMessages: contextHistoryBeforeRequest,
       rawHistoryMessages: fullHistoryMessages,
       fileContextMessage: this.fileContext.getContextMessage(),
@@ -97,7 +98,7 @@ export class AssistantAgent {
     const messages = [
       {
         role: "system",
-        content: this.systemPrompt,
+        content: this.getEffectiveSystemPrompt(),
       },
     ];
 
@@ -108,6 +109,10 @@ export class AssistantAgent {
     messages.push(...this.getContextHistoryMessages(activeMessages));
 
     return messages;
+  }
+
+  getEffectiveSystemPrompt() {
+    return this.contextStrategy.getActiveSystemPrompt(this.systemPrompt);
   }
 
   getContextHistoryMessages(messages) {
