@@ -21,6 +21,9 @@ export class LlmService {
       input: messages,
     });
 
-    return response.output_text || "";
+    return {
+      text: response.output_text || "",
+      usage: response.usage || null,
+    };
   }
 }

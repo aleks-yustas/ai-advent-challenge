@@ -9,12 +9,14 @@ import { agentConfig } from "./config/agent-config.js";
 import { HistoryService } from "./services/history.js";
 import { LlmService } from "./services/llm.js";
 import { extractRole, loadSystemPrompt } from "./services/prompt-loader.js";
+import { TokenAccountingService } from "./services/token-accounting.js";
 
 dotenv.config({ quiet: true });
 
 const startedAt = new Date();
 const promptPath = resolve(agentConfig.promptFile);
 const historyPath = resolve(agentConfig.historyFile);
+const usagePath = resolve(agentConfig.usageFile);
 
 function formatDate(date) {
   const pad = (value) => String(value).padStart(2, "0");
@@ -38,22 +40,41 @@ function printHelp() {
   console.log("/info      Информация об агенте");
   console.log("/history   История диалога");
   console.log("/stats     Статистика");
+  console.log("/usage     Токены и стоимость");
+  console.log("/clear-usage Очистить статистику токенов");
   console.log("/clear     Очистить историю");
   console.log("/exit      Выход");
   console.log("");
 }
 
-function printInfo({ config, role, history }) {
+function formatRub(value) {
+  return `${value.toFixed(6)} ₽`;
+}
+
+function printInfo({ config, role, history, tokenAccounting }) {
+  const pricing = tokenAccounting.getPricingFor(config.model);
+
   console.log("");
   console.log("=== Agent Info ===");
   console.log(`Name: ${config.name}`);
   console.log(`Version: ${config.version}`);
   console.log(`Model: ${config.model}`);
+  console.log(`Context limit: ${config.contextLimitTokens} tokens`);
   console.log("Prompt file:");
   console.log(config.promptFile);
   console.log("Role:");
   console.log(role);
   console.log(`History messages: ${history.getMessages().length}`);
+  console.log("Pricing:");
+  if (pricing) {
+    console.log(`Input: ${pricing.inputRubPerMillion} ₽ / 1M tokens`);
+    console.log(`Output: ${pricing.outputRubPerMillion} ₽ / 1M tokens`);
+    console.log(
+      `Cached input: ${pricing.cachedInputRubPerMillion} ₽ / 1M tokens`,
+    );
+  } else {
+    console.log("Нет цены для текущей модели в локальной таблице.");
+  }
   console.log("");
 }
 
@@ -73,17 +94,118 @@ function printHistory(history) {
   console.log("");
 }
 
-function printStats(history) {
+function printStats(history, tokenAccounting) {
   const stats = history.getStats();
+  const usage = tokenAccounting.getSummary();
 
   console.log("");
   console.log("=== Statistics ===");
   console.log(`Всего сообщений: ${stats.total}`);
   console.log(`Пользователь: ${stats.user}`);
   console.log(`Агент: ${stats.assistant}`);
+  console.log(`LLM запросов: ${usage.requests}`);
+  console.log(`Токенов всего: ${usage.totalTokens}`);
+  console.log(`Стоимость всего: ${formatRub(usage.totalCostRub)}`);
   console.log("Начало сессии:");
   console.log(formatDate(startedAt));
   console.log("");
+}
+
+function printUsage({ tokenAccounting, systemPrompt, history }) {
+  const summary = tokenAccounting.getSummary();
+  const records = tokenAccounting.getRecords();
+  const last = tokenAccounting.getLastRecord();
+  const historyMessages = history.getMessages();
+  const currentContext = tokenAccounting.inspectRequest({
+    prompt: "",
+    systemPrompt,
+    historyMessages,
+    messages: [
+      {
+        role: "system",
+        content: systemPrompt,
+      },
+      ...historyMessages,
+    ],
+  });
+
+  console.log("");
+  console.log("=== Token Usage ===");
+  console.log(`Запросов всего: ${summary.requests}`);
+  console.log(`Успешных: ${summary.successfulRequests}`);
+  console.log(`С ошибкой: ${summary.failedRequests}`);
+  console.log(`Input tokens: ${summary.inputTokens}`);
+  console.log(`Output tokens: ${summary.outputTokens}`);
+  console.log(`Cached input tokens: ${summary.cachedInputTokens}`);
+  console.log(`Total tokens: ${summary.totalTokens}`);
+  console.log(`Total cost: ${formatRub(summary.totalCostRub)}`);
+  console.log("");
+  console.log("=== Current Context Estimate ===");
+  console.log(`History messages: ${historyMessages.length}`);
+  console.log(`System prompt tokens: ${currentContext.systemPromptTokens}`);
+  console.log(`History tokens: ${currentContext.historyTokens}`);
+  console.log(`Context estimate: ${currentContext.estimatedInputTokens}`);
+  console.log(`Context limit: ${currentContext.contextLimitTokens}`);
+  console.log(
+    `Tokens before limit: ${currentContext.estimatedTokensBeforeOverflow}`,
+  );
+
+  if (!last) {
+    console.log("Деталей пока нет: задайте агенту первый вопрос.");
+    console.log("");
+    return;
+  }
+
+  console.log("");
+  console.log("=== Last Request ===");
+  console.log(`Status: ${last.status}`);
+  console.log(`Model: ${last.model}`);
+  console.log(`Prompt: ${last.promptPreview}`);
+  console.log(
+    `Usage source: ${last.usage?.source || "preflight estimate only"}`,
+  );
+  console.log(
+    `Current request tokens: ${last.usage?.currentRequestTokens || 0}`,
+  );
+  console.log(`History tokens: ${last.usage?.historyTokens || 0}`);
+  console.log(`System prompt tokens: ${last.usage?.systemPromptTokens || 0}`);
+  console.log(`Input tokens: ${last.usage?.inputTokens || 0}`);
+  console.log(`Output tokens: ${last.usage?.outputTokens || 0}`);
+  console.log(`Total tokens: ${last.usage?.totalTokens || 0}`);
+  console.log(`Cost: ${formatRub(last.cost?.totalRub || 0)}`);
+
+  if (last.preflight?.isLikelyOverflow) {
+    console.log("Overflow: предварительная оценка выше лимита контекста.");
+  }
+
+  if (last.error) {
+    console.log(`Error: ${last.error.message}`);
+  }
+
+  console.log("");
+  console.log("=== Recent Requests ===");
+  for (const record of records.slice(-5)) {
+    console.log(
+      `${record.timestamp} | ${record.status} | ${record.usage?.totalTokens || 0} tokens | ${formatRub(record.cost?.totalRub || 0)} | ${record.promptPreview}`,
+    );
+  }
+  console.log("");
+}
+
+function printAnswerUsage(preflight, lastRecord) {
+  if (preflight.isLikelyOverflow) {
+    console.log(
+      `Предупреждение: оценка контекста ${preflight.estimatedInputTokens} токенов выше лимита ${preflight.contextLimitTokens}. API может вернуть ошибку переполнения.`,
+    );
+  }
+
+  if (!lastRecord) {
+    return;
+  }
+
+  console.log(
+    `Токены: input ${lastRecord.usage?.inputTokens || 0}, output ${lastRecord.usage?.outputTokens || 0}, total ${lastRecord.usage?.totalTokens || 0}. Стоимость: ${formatRub(lastRecord.cost?.totalRub || 0)}.`,
+  );
 }
 
 async function main() {
@@ -92,6 +214,14 @@ async function main() {
 
   const history = new HistoryService(historyPath);
   await history.load();
+
+  const tokenAccounting = new TokenAccountingService({
+    usagePath,
+    model: agentConfig.model,
+    pricing: agentConfig.pricing,
+    contextLimitTokens: agentConfig.contextLimitTokens,
+  });
+  await tokenAccounting.load();
 
   const llm = new LlmService({
     apiKey: process.env.PROXYAPI_KEY || process.env.OPENAI_API_KEY,
@@ -104,6 +234,7 @@ async function main() {
     systemPrompt,
     history,
     llm,
+    tokenAccounting,
   });
 
   const rl = readline.createInterface({
@@ -148,6 +279,7 @@ async function main() {
         config: agentConfig,
         role,
         history,
+        tokenAccounting,
       });
       rl.prompt();
       continue;
@@ -160,7 +292,24 @@ async function main() {
     }
 
     if (command === "/stats") {
-      printStats(history);
+      printStats(history, tokenAccounting);
+      rl.prompt();
+      continue;
+    }
+
+    if (command === "/usage") {
+      printUsage({
+        tokenAccounting,
+        systemPrompt,
+        history,
+      });
+      rl.prompt();
+      continue;
+    }
+
+    if (command === "/clear-usage") {
+      await tokenAccounting.clear();
+      console.log("Статистика токенов очищена.");
       rl.prompt();
       continue;
     }
@@ -184,12 +333,21 @@ async function main() {
     }
 
     try {
-      const answer = await agent.chat(command);
+      const result = await agent.chat(command);
       console.log("");
-      console.log(answer);
+      console.log(result.answer);
+      console.log("");
+      printAnswerUsage(result.preflight, tokenAccounting.getLastRecord());
       console.log("");
     } catch (error) {
       console.error(`Ошибка: ${error.message}`);
+      const lastRecord = tokenAccounting.getLastRecord();
+
+      if (lastRecord?.status === "failure") {
+        console.error(
+          `Оценка input перед ошибкой: ${lastRecord.preflight.estimatedInputTokens} токенов из лимита ${lastRecord.preflight.contextLimitTokens}.`,
+        );
+      }
     }
 
     rl.prompt();

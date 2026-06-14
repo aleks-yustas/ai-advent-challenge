@@ -18,6 +18,7 @@ pids
 *.pid
 *.pid.lock
 data/history.json
+data/usage.json
 
 # Coverage
 coverage/

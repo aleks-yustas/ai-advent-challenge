@@ -1,7 +1,27 @@
 export const agentConfig = {
   name: "Учебный агент",
   version: "1.0",
-  model: "gpt-4o",
+  model: "gpt-5.4-mini",
   promptFile: "config/system-prompt.md",
   historyFile: "data/history.json",
+  usageFile: "data/usage.json",
+  contextLimitTokens: 128_000,
+  pricing: {
+    // ProxyAPI pricing, RUB per 1M tokens: https://proxyapi.ru/pricing
+    "gpt-5.4-mini": {
+      inputRubPerMillion: 230,
+      outputRubPerMillion: 1370,
+      cachedInputRubPerMillion: 23,
+    },
+    "gpt-5.4-nano": {
+      inputRubPerMillion: 61,
+      outputRubPerMillion: 380,
+      cachedInputRubPerMillion: 6,
+    },
+    "gpt-5.4": {
+      inputRubPerMillion: 760,
+      outputRubPerMillion: 4550,
+      cachedInputRubPerMillion: 76,
+    },
+  },
 };
