@@ -6,10 +6,16 @@ export const agentConfig = {
   historyFile: "data/history.json",
   usageFile: "data/usage.json",
   compressionFile: "data/compression.json",
+  contextStrategyFile: "data/context-strategy.json",
   contextLimitTokens: 128_000,
   compression: {
     recentMessages: 10,
     chunkSize: 10,
+  },
+  contextStrategies: {
+    defaultStrategy: "full",
+    slidingWindowMessages: 10,
+    factsWindowMessages: 10,
   },
   files: {
     maxFiles: 50,

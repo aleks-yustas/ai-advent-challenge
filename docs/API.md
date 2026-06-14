@@ -107,6 +107,36 @@
 - `formatChunk(chunk, start)` - форматирует блок сообщений для summarization prompt.
 - `normalizeSummary(state)` - мигрирует старый формат summary при загрузке.
 
+## `services/context-strategy.js`
+
+### `ContextStrategyService`
+
+Управляет стратегиями контекста без summary.
+
+- `load()` - загружает состояние из `data/context-strategy.json`.
+- `save()` - сохраняет состояние стратегий.
+- `getStrategy()` - возвращает текущую стратегию.
+- `setStrategy(strategy)` - переключает `full`, `sliding`, `facts` или `branching`.
+- `usesCompression()` - показывает, может ли стратегия использовать summary-компрессию.
+- `isBranching()` - проверяет активность branching-режима.
+- `getActiveMessages(defaultMessages)` - возвращает основную историю или активную ветку.
+- `getContextMessages(messages)` - применяет выбранную стратегию к сообщениям.
+- `addMessage(role, content)` - добавляет сообщение в активную ветку.
+- `updateFactsFromUser(content)` - эвристически обновляет facts из пользовательского текста.
+- `setFact(key, value)` - вручную добавляет или обновляет fact.
+- `clearFacts()` - очищает sticky facts.
+- `getFacts()` - возвращает facts.
+- `getFactsMessage()` - формирует facts-блок для LLM.
+- `createCheckpoint(messages)` - сохраняет точку ветвления.
+- `createBranch(name, fallbackMessages)` - создает ветку от checkpoint или текущей истории.
+- `switchBranch(name)` - переключает активную ветку.
+- `getBranches()` - возвращает список веток.
+- `getActiveBranch()` - возвращает активную ветку.
+- `getStats(defaultMessages)` - статистика стратегии, facts и веток.
+- `reset()` - очищает стратегию, facts, checkpoint и ветки.
+- `extractFacts(content)` - достает простые facts из текста.
+- `normalizeBranchName(name)` - нормализует имя ветки.
+
 ## `config/agent-config.js`
 
 ### `agentConfig`
@@ -117,6 +147,7 @@
 - `promptFile`, `historyFile`, `usageFile`, `compressionFile` - пути runtime-файлов.
 - `contextLimitTokens` - локальная оценка лимита контекста.
 - `compression` - размер окна свежих сообщений и размер блока для summary.
+- `contextStrategies` - настройки окон для `sliding` и `facts`.
 - `files` - лимиты и поддерживаемые расширения файлов.
 - `pricing` - локальная таблица цен ProxyAPI для расчета стоимости.
 
@@ -128,4 +159,5 @@ CLI-вход в приложение.
 - Создает сервисы и `AssistantAgent`.
 - Обрабатывает команды меню.
 - Печатает отчеты `/info`, `/stats`, `/usage`, `/files`, `/compression`.
+- Управляет стратегиями через `/context`, `/facts`, `/branch`.
 - Корректно сохраняет данные при `/exit` и `SIGINT`.

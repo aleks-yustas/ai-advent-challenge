@@ -7,6 +7,7 @@ export class AssistantAgent {
     tokenAccounting,
     fileContext,
     compression,
+    contextStrategy,
   }) {
     this.config = config;
     this.systemPrompt = systemPrompt;
@@ -15,18 +16,29 @@ export class AssistantAgent {
     this.tokenAccounting = tokenAccounting;
     this.fileContext = fileContext;
     this.compression = compression;
+    this.contextStrategy = contextStrategy;
   }
 
   async chat(prompt) {
-    const historyBeforeRequest = this.history.getMessages();
-    this.history.addUser(prompt);
-    await this.history.save();
-    await this.compression.ensureCompressed(this.history.getMessages());
+    await this.contextStrategy.updateFactsFromUser(prompt);
+
+    if (this.contextStrategy.isBranching()) {
+      await this.contextStrategy.addMessage("user", prompt);
+    } else {
+      this.history.addUser(prompt);
+      await this.history.save();
+    }
+
+    if (this.contextStrategy.usesCompression()) {
+      await this.compression.ensureCompressed(this.history.getMessages());
+    }
 
     const messages = this.buildContext();
-    const fullHistoryMessages = this.history.getMessages();
+    const fullHistoryMessages = this.contextStrategy.getActiveMessages(
+      this.history.getMessages(),
+    );
     const contextHistoryMessages =
-      this.compression.getContextMessages(fullHistoryMessages);
+      this.getContextHistoryMessages(fullHistoryMessages);
     const contextHistoryBeforeRequest = contextHistoryMessages.slice(0, -1);
     const preflight = this.tokenAccounting.inspectRequest({
       prompt,
@@ -40,8 +52,12 @@ export class AssistantAgent {
     try {
       const result = await this.llm.generate(messages);
 
-      this.history.addAssistant(result.text);
-      await this.history.save();
+      if (this.contextStrategy.isBranching()) {
+        await this.contextStrategy.addMessage("assistant", result.text);
+      } else {
+        this.history.addAssistant(result.text);
+        await this.history.save();
+      }
 
       await this.tokenAccounting.recordSuccess({
         model: this.config.model,
@@ -70,6 +86,9 @@ export class AssistantAgent {
 
   buildContext() {
     const fileContextMessage = this.fileContext.getContextMessage();
+    const activeMessages = this.contextStrategy.getActiveMessages(
+      this.history.getMessages(),
+    );
     const messages = [
       {
         role: "system",
@@ -81,10 +100,16 @@ export class AssistantAgent {
       messages.push(fileContextMessage);
     }
 
-    messages.push(
-      ...this.compression.getContextMessages(this.history.getMessages()),
-    );
+    messages.push(...this.getContextHistoryMessages(activeMessages));
 
     return messages;
+  }
+
+  getContextHistoryMessages(messages) {
+    if (this.contextStrategy.usesCompression()) {
+      return this.compression.getContextMessages(messages);
+    }
+
+    return this.contextStrategy.getContextMessages(messages);
   }
 }

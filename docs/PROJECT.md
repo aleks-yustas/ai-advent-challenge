@@ -14,6 +14,7 @@
 - `services/token-accounting.js` - учет токенов и стоимости.
 - `services/file-context.js` - временное подключение локальных файлов в контекст.
 - `services/compression.js` - сжатие старой истории в единый summary.
+- `services/context-strategy.js` - стратегии контекста без summary.
 - `config/agent-config.js` - модель, пути, лимиты, цены и настройки.
 - `config/system-prompt.md` - роль и поведение агента.
 
@@ -22,6 +23,7 @@ Runtime-файлы игнорируются Git:
 - `data/history.json`
 - `data/usage.json`
 - `data/compression.json`
+- `data/context-strategy.json`
 
 ## Ветки и этапы
 
@@ -107,6 +109,32 @@ Runtime-файлы игнорируются Git:
 - `services/token-accounting.js` - показывает raw/compressed history tokens и экономию.
 - `index.js` - команды управления сжатием.
 
+### `task-10` - Стратегии управления контекстом без summary
+
+Задача: сравнить разные способы управлять контекстом без summary.
+
+Что добавлено:
+
+- Переключатель стратегий `/context full|sliding|facts|branching`.
+- `sliding` - в LLM отправляются только последние `10` сообщений.
+- `facts` - в LLM отправляются sticky facts плюс последние `10` сообщений.
+- `branching` - можно сохранить checkpoint, создать ветки и вести независимые варианты диалога.
+- Facts обновляются эвристически после пользовательских сообщений и могут редактироваться вручную.
+- Branching хранит ветки отдельно от основной истории.
+
+Ключевые файлы:
+
+- `services/context-strategy.js` - состояние стратегий, facts, checkpoint и ветки.
+- `agents/assistant-agent.js` - берет активную историю из стратегии и пишет сообщения в ветку при branching.
+- `index.js` - команды `/context`, `/facts`, `/branch`.
+- `config/agent-config.js` - настройки окон для `sliding` и `facts`.
+
+Важно:
+
+- Стратегии `sliding`, `facts`, `branching` не используют summary.
+- При переключении на эти стратегии summary-компрессия выключается.
+- `full` оставляет стандартное поведение и может использовать механику `task-9`, если она включена.
+
 ## Основные CLI-команды
 
 - `/help` - список команд.
@@ -125,6 +153,18 @@ Runtime-файлы игнорируются Git:
 - `/compression off` - выключить сжатие.
 - `/compression rebuild` - пересобрать summary.
 - `/compression reset` - очистить summary.
+- `/context` - текущая стратегия контекста.
+- `/context full` - полный контекст.
+- `/context sliding` - только последние N сообщений.
+- `/context facts` - sticky facts плюс последние N сообщений.
+- `/context branching` - активная ветка диалога.
+- `/facts` - список facts.
+- `/facts set key=value` - добавить или обновить fact вручную.
+- `/facts clear` - очистить facts.
+- `/branch checkpoint` - сохранить checkpoint.
+- `/branch create <name>` - создать ветку от checkpoint.
+- `/branch switch <name>` - переключиться на ветку.
+- `/branch list` - список веток.
 - `/exit` - сохранить данные и выйти.
 
 ## Быстрая проверка
@@ -161,4 +201,17 @@ node index.js
 /compression on
 /compression
 /usage
+```
+
+Проверка стратегий:
+
+```text
+/context sliding
+/usage
+/context facts
+/facts set goal=собрать ТЗ
+/branch checkpoint
+/branch create вариант-а
+/branch create вариант-б
+/branch switch вариант-а
 ```

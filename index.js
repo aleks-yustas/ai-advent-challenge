@@ -7,6 +7,7 @@ import { resolve } from "node:path";
 import { AssistantAgent } from "./agents/assistant-agent.js";
 import { agentConfig } from "./config/agent-config.js";
 import { CompressionService } from "./services/compression.js";
+import { ContextStrategyService } from "./services/context-strategy.js";
 import { FileContextService } from "./services/file-context.js";
 import { HistoryService } from "./services/history.js";
 import { LlmService } from "./services/llm.js";
@@ -20,6 +21,7 @@ const promptPath = resolve(agentConfig.promptFile);
 const historyPath = resolve(agentConfig.historyFile);
 const usagePath = resolve(agentConfig.usageFile);
 const compressionPath = resolve(agentConfig.compressionFile);
+const contextStrategyPath = resolve(agentConfig.contextStrategyFile);
 
 function formatDate(date) {
   const pad = (value) => String(value).padStart(2, "0");
@@ -49,6 +51,15 @@ function printHelp() {
   console.log("/compression on|off Включить или выключить сжатие");
   console.log("/compression rebuild Пересобрать summary");
   console.log("/compression reset Очистить summary");
+  console.log("/context   Текущая стратегия контекста");
+  console.log("/context full|sliding|facts|branching Переключить стратегию");
+  console.log("/facts     Sticky facts");
+  console.log("/facts set key=value Добавить fact вручную");
+  console.log("/facts clear Очистить facts");
+  console.log("/branch checkpoint Сохранить checkpoint");
+  console.log("/branch create <name> Создать ветку");
+  console.log("/branch switch <name> Переключить ветку");
+  console.log("/branch list Список веток");
   console.log("/attach-file <path> Подключить файл");
   console.log("/attach-folder <path> Подключить папку");
   console.log("/files     Подключенные файлы");
@@ -69,10 +80,12 @@ function printInfo({
   tokenAccounting,
   fileContext,
   compression,
+  contextStrategy,
 }) {
   const pricing = tokenAccounting.getPricingFor(config.model);
   const fileStats = fileContext.getStats();
   const compressionStats = compression.getStats(history.getMessages());
+  const strategyStats = contextStrategy.getStats(history.getMessages());
 
   console.log("");
   console.log("=== Agent Info ===");
@@ -85,6 +98,7 @@ function printInfo({
   console.log("Role:");
   console.log(role);
   console.log(`History messages: ${history.getMessages().length}`);
+  console.log(`Context strategy: ${strategyStats.strategy}`);
   console.log(`Compression: ${compressionStats.enabled ? "on" : "off"}`);
   console.log(`Summary version: ${compressionStats.summaryVersion}`);
   console.log(`Attached files: ${fileStats.files}`);
@@ -177,19 +191,75 @@ function printCompression(compression, history) {
   console.log("");
 }
 
+function printContextStrategy(contextStrategy, history) {
+  const stats = contextStrategy.getStats(history.getMessages());
+
+  console.log("");
+  console.log("=== Context Strategy ===");
+  console.log(`Strategy: ${stats.strategy}`);
+  console.log(`Source messages: ${stats.sourceMessages}`);
+  console.log(`Context messages: ${stats.contextMessages}`);
+  console.log(`Sliding window: ${stats.slidingWindowMessages}`);
+  console.log(`Facts window: ${stats.factsWindowMessages}`);
+  console.log(`Facts: ${stats.facts}`);
+  console.log(`Branches: ${stats.branches}`);
+  console.log(`Active branch: ${stats.activeBranch || "-"}`);
+  console.log(`Checkpoint messages: ${stats.checkpointMessages}`);
+  console.log("");
+}
+
+function printFacts(contextStrategy) {
+  const facts = contextStrategy.getFacts();
+  const entries = Object.entries(facts);
+
+  if (entries.length === 0) {
+    console.log("Facts пусты.");
+    return;
+  }
+
+  console.log("");
+  console.log("=== Sticky Facts ===");
+  for (const [key, value] of entries) {
+    console.log(`${key}: ${value}`);
+  }
+  console.log("");
+}
+
+function printBranches(contextStrategy) {
+  const branches = contextStrategy.getBranches();
+
+  if (branches.length === 0) {
+    console.log("Ветки не созданы.");
+    return;
+  }
+
+  console.log("");
+  console.log("=== Branches ===");
+  for (const branch of branches) {
+    const marker = branch.active ? "*" : " ";
+    console.log(
+      `${marker} ${branch.name} | messages: ${branch.messages} | updated: ${branch.updatedAt}`,
+    );
+  }
+  console.log("");
+}
+
 function printUsage({
   tokenAccounting,
   systemPrompt,
   history,
   fileContext,
   compression,
+  contextStrategy,
 }) {
   const summary = tokenAccounting.getSummary();
   const records = tokenAccounting.getRecords();
   const last = tokenAccounting.getLastRecord();
   const historyMessages = history.getMessages();
-  const contextHistoryMessages =
-    compression.getContextMessages(historyMessages);
+  const activeMessages = contextStrategy.getActiveMessages(historyMessages);
+  const contextHistoryMessages = contextStrategy.usesCompression()
+    ? compression.getContextMessages(activeMessages)
+    : contextStrategy.getContextMessages(activeMessages);
   const fileContextMessage = fileContext.getContextMessage();
   const currentContext = tokenAccounting.inspectRequest({
     prompt: "",
@@ -220,14 +290,15 @@ function printUsage({
   console.log("");
   console.log("=== Current Context Estimate ===");
   console.log(`History messages: ${historyMessages.length}`);
-  console.log(`Compression: ${compression.isEnabled() ? "on" : "off"}`);
+  console.log(`Context strategy: ${contextStrategy.getStrategy()}`);
+  console.log(
+    `Compression: ${contextStrategy.usesCompression() && compression.isEnabled() ? "on" : "off"}`,
+  );
   console.log(`System prompt tokens: ${currentContext.systemPromptTokens}`);
   console.log(`File context tokens: ${currentContext.fileContextTokens}`);
   console.log(`History tokens: ${currentContext.historyTokens}`);
   console.log(`Raw history tokens: ${currentContext.rawHistoryTokens}`);
-  console.log(
-    `Compression saved tokens: ${currentContext.compressionSavedTokens}`,
-  );
+  console.log(`Context saved tokens: ${currentContext.compressionSavedTokens}`);
   console.log(`Context estimate: ${currentContext.estimatedInputTokens}`);
   console.log(`Context limit: ${currentContext.contextLimitTokens}`);
   console.log(
@@ -255,7 +326,7 @@ function printUsage({
   console.log(`History tokens: ${last.usage?.historyTokens || 0}`);
   console.log(`Raw history tokens: ${last.preflight?.rawHistoryTokens || 0}`);
   console.log(
-    `Compression saved tokens: ${last.preflight?.compressionSavedTokens || 0}`,
+    `Context saved tokens: ${last.preflight?.compressionSavedTokens || 0}`,
   );
   console.log(`System prompt tokens: ${last.usage?.systemPromptTokens || 0}`);
   console.log(`Input tokens: ${last.usage?.inputTokens || 0}`);
@@ -332,6 +403,12 @@ async function main() {
   });
   await compression.load();
 
+  const contextStrategy = new ContextStrategyService({
+    statePath: contextStrategyPath,
+    config: agentConfig.contextStrategies,
+  });
+  await contextStrategy.load();
+
   const agent = new AssistantAgent({
     config: agentConfig,
     systemPrompt,
@@ -340,6 +417,7 @@ async function main() {
     tokenAccounting,
     fileContext,
     compression,
+    contextStrategy,
   });
 
   const rl = readline.createInterface({
@@ -387,6 +465,7 @@ async function main() {
         tokenAccounting,
         fileContext,
         compression,
+        contextStrategy,
       });
       rl.prompt();
       continue;
@@ -411,7 +490,120 @@ async function main() {
         history,
         fileContext,
         compression,
+        contextStrategy,
       });
+      rl.prompt();
+      continue;
+    }
+
+    if (command === "/context") {
+      printContextStrategy(contextStrategy, history);
+      rl.prompt();
+      continue;
+    }
+
+    if (command.startsWith("/context ")) {
+      const strategy = command.slice("/context ".length).trim();
+
+      try {
+        await contextStrategy.setStrategy(strategy);
+        if (!contextStrategy.usesCompression()) {
+          await compression.setEnabled(false);
+        }
+        console.log(`Стратегия контекста: ${strategy}.`);
+        printContextStrategy(contextStrategy, history);
+      } catch (error) {
+        console.error(`Ошибка стратегии: ${error.message}`);
+      }
+
+      rl.prompt();
+      continue;
+    }
+
+    if (command === "/facts") {
+      printFacts(contextStrategy);
+      rl.prompt();
+      continue;
+    }
+
+    if (command.startsWith("/facts set ")) {
+      const payload = command.slice("/facts set ".length).trim();
+      const separatorIndex = payload.indexOf("=");
+
+      if (separatorIndex === -1) {
+        console.log("Формат: /facts set key=value");
+        rl.prompt();
+        continue;
+      }
+
+      const key = payload.slice(0, separatorIndex).trim();
+      const value = payload.slice(separatorIndex + 1).trim();
+
+      if (!key || !value) {
+        console.log("Ключ и значение не должны быть пустыми.");
+        rl.prompt();
+        continue;
+      }
+
+      await contextStrategy.setFact(key, value);
+      console.log(`Fact сохранен: ${key}=${value}`);
+      rl.prompt();
+      continue;
+    }
+
+    if (command === "/facts clear") {
+      await contextStrategy.clearFacts();
+      console.log("Facts очищены.");
+      rl.prompt();
+      continue;
+    }
+
+    if (command === "/branch checkpoint") {
+      await contextStrategy.createCheckpoint(history.getMessages());
+      console.log("Checkpoint сохранен.");
+      rl.prompt();
+      continue;
+    }
+
+    if (command.startsWith("/branch create ")) {
+      const name = command.slice("/branch create ".length).trim();
+
+      try {
+        const branch = await contextStrategy.createBranch(
+          name,
+          history.getMessages(),
+        );
+        await contextStrategy.setStrategy("branching");
+        console.log(
+          `Ветка создана и активирована: ${branch.name} (${branch.messages.length} messages).`,
+        );
+      } catch (error) {
+        console.error(`Ошибка ветки: ${error.message}`);
+      }
+
+      rl.prompt();
+      continue;
+    }
+
+    if (command.startsWith("/branch switch ")) {
+      const name = command.slice("/branch switch ".length).trim();
+
+      try {
+        const branch = await contextStrategy.switchBranch(name);
+        await contextStrategy.setStrategy("branching");
+        console.log(
+          `Активная ветка: ${branch.name} (${branch.messages.length} messages).`,
+        );
+      } catch (error) {
+        console.error(`Ошибка ветки: ${error.message}`);
+      }
+
+      rl.prompt();
+      continue;
+    }
+
+    if (command === "/branch list") {
+      printBranches(contextStrategy);
       rl.prompt();
       continue;
     }
@@ -524,6 +716,7 @@ async function main() {
     if (command === "/clear") {
       await history.clear();
       await compression.reset();
+      await contextStrategy.reset();
       console.log("История очищена.");
       rl.prompt();
       continue;
