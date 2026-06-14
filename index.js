@@ -56,10 +56,6 @@ function printHelp() {
   console.log("/facts     Sticky facts");
   console.log("/facts set key=value Добавить fact вручную");
   console.log("/facts clear Очистить facts");
-  console.log("/branch checkpoint Сохранить checkpoint");
-  console.log("/branch create <name> Создать ветку");
-  console.log("/branch switch <name> Переключить ветку");
-  console.log("/branch list Список веток");
   console.log("/branch graph Граф веток");
   console.log("/branch auto on|off Автопереключение веток по теме");
   console.log("/attach-file <path> Подключить файл");
@@ -208,8 +204,8 @@ function printContextStrategy(contextStrategy, history) {
   console.log(`Facts: ${stats.facts}`);
   console.log(`Branches: ${stats.branches}`);
   console.log(`Active branch: ${stats.activeBranch || "-"}`);
+  console.log(`Current topic: ${stats.currentTopic || "-"}`);
   console.log(`Auto branching: ${stats.autoBranching ? "on" : "off"}`);
-  console.log(`Checkpoint messages: ${stats.checkpointMessages}`);
   console.log("");
 }
 
@@ -226,25 +222,6 @@ function printFacts(contextStrategy) {
   console.log("=== Sticky Facts ===");
   for (const [key, value] of entries) {
     console.log(`${key}: ${value}`);
-  }
-  console.log("");
-}
-
-function printBranches(contextStrategy) {
-  const branches = contextStrategy.getBranches();
-
-  if (branches.length === 0) {
-    console.log("Ветки не созданы.");
-    return;
-  }
-
-  console.log("");
-  console.log("=== Branches ===");
-  for (const branch of branches) {
-    const marker = branch.active ? "*" : " ";
-    console.log(
-      `${marker} ${branch.name} | topic: ${branch.topic} | parent: ${branch.parent || "-"} | children: ${branch.children} | messages: ${branch.messages}`,
-    );
   }
   console.log("");
 }
@@ -269,7 +246,7 @@ function printBranchGraph(contextStrategy) {
 }
 
 function printBranchRoute(route) {
-  if (!route || route.action === "manual" || route.action === "keep") {
+  if (!route || route.action === "inactive" || route.action === "keep") {
     return;
   }
 
@@ -405,7 +382,7 @@ function printUsage({
   console.log("");
 }
 
-function printAnswerUsage(preflight, lastRecord) {
+function printAnswerUsage(preflight, lastRecord, topicLabel) {
   if (preflight.isLikelyOverflow) {
     console.log(
       `Предупреждение: оценка контекста ${preflight.estimatedInputTokens} токенов выше локальной оценки лимита ${preflight.contextLimitTokens}. API может вернуть ошибку переполнения.`,
@@ -416,8 +393,9 @@ function printAnswerUsage(preflight, lastRecord) {
     return;
   }
 
+  const topic = topicLabel ? `Тема: ${topicLabel}. ` : "";
   console.log(
-    `Токены: input ${lastRecord.usage?.inputTokens || 0}, output ${lastRecord.usage?.outputTokens || 0}, total ${lastRecord.usage?.totalTokens || 0}. Стоимость: ${formatRub(lastRecord.cost?.totalRub || 0)}.`,
+    `${topic}Токены: input ${lastRecord.usage?.inputTokens || 0}, output ${lastRecord.usage?.outputTokens || 0}, total ${lastRecord.usage?.totalTokens || 0}. Стоимость: ${formatRub(lastRecord.cost?.totalRub || 0)}.`,
   );
 }
 
@@ -560,6 +538,9 @@ async function main() {
 
       try {
         await contextStrategy.setStrategy(strategy);
+        if (strategy === "branching") {
+          await contextStrategy.setAutoBranching(true);
+        }
         if (!contextStrategy.usesCompression()) {
           await compression.setEnabled(false);
         }
@@ -611,55 +592,6 @@ async function main() {
       continue;
     }
 
-    if (command === "/branch checkpoint") {
-      await contextStrategy.createCheckpoint(
-        contextStrategy.getActiveMessages(history.getMessages()),
-      );
-      console.log("Checkpoint сохранен.");
-      rl.prompt();
-      continue;
-    }
-
-    if (command.startsWith("/branch create ")) {
-      const name = command.slice("/branch create ".length).trim();
-
-      try {
-        const branch = await contextStrategy.createBranch(name);
-        await contextStrategy.setStrategy("branching");
-        console.log(
-          `Ветка создана и активирована: ${branch.name} (${branch.messages.length} messages).`,
-        );
-      } catch (error) {
-        console.error(`Ошибка ветки: ${error.message}`);
-      }
-
-      rl.prompt();
-      continue;
-    }
-
-    if (command.startsWith("/branch switch ")) {
-      const name = command.slice("/branch switch ".length).trim();
-
-      try {
-        const branch = await contextStrategy.switchBranch(name);
-        await contextStrategy.setStrategy("branching");
-        console.log(
-          `Активная ветка: ${branch.name} (${branch.messages.length} messages).`,
-        );
-      } catch (error) {
-        console.error(`Ошибка ветки: ${error.message}`);
-      }
-
-      rl.prompt();
-      continue;
-    }
-
-    if (command === "/branch list") {
-      printBranches(contextStrategy);
-      rl.prompt();
-      continue;
-    }
-
     if (command === "/branch graph") {
       printBranchGraph(contextStrategy);
       rl.prompt();
@@ -677,7 +609,8 @@ async function main() {
 
     if (command === "/branch auto off") {
       await contextStrategy.setAutoBranching(false);
-      console.log("Auto branching выключен.");
+      await contextStrategy.setStrategy("full");
+      console.log("Auto branching выключен. Стратегия контекста: full.");
       printContextStrategy(contextStrategy, history);
       rl.prompt();
       continue;
@@ -815,7 +748,11 @@ async function main() {
       console.log(result.answer);
       console.log("");
       printBranchRoute(result.branchRoute);
-      printAnswerUsage(result.preflight, tokenAccounting.getLastRecord());
+      printAnswerUsage(
+        result.preflight,
+        tokenAccounting.getLastRecord(),
+        contextStrategy.getCurrentTopicLabel(),
+      );
       console.log("");
     } catch (error) {
       console.error(`Ошибка: ${error.message}`);

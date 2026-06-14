@@ -10,7 +10,6 @@ export class ContextStrategyService {
     this.state = {
       strategy: config.defaultStrategy,
       facts: {},
-      checkpoint: null,
       activeBranch: null,
       autoBranching: false,
       branchCounter: 0,
@@ -29,7 +28,6 @@ export class ContextStrategyService {
           : this.config.defaultStrategy,
         facts:
           state.facts && typeof state.facts === "object" ? state.facts : {},
-        checkpoint: state.checkpoint || null,
         activeBranch: state.activeBranch || null,
         autoBranching: Boolean(state.autoBranching),
         branchCounter: Number(state.branchCounter) || 0,
@@ -94,8 +92,9 @@ export class ContextStrategyService {
   async routeUserMessage(content, defaultMessages) {
     if (!this.isBranching() || !this.isAutoBranching()) {
       return {
-        action: "manual",
+        action: "inactive",
         branch: this.getActiveBranch()?.name || null,
+        topic: this.getCurrentTopicLabel(),
       };
     }
 
@@ -106,6 +105,7 @@ export class ContextStrategyService {
       return {
         action: "keep",
         branch: this.state.activeBranch,
+        topic: this.getCurrentTopicLabel(),
       };
     }
 
@@ -124,6 +124,7 @@ export class ContextStrategyService {
       return {
         action: "switch",
         branch: match.branch.name,
+        topic: this.formatTopicLabel(match.branch.topic),
         score: match.score,
       };
     }
@@ -138,6 +139,7 @@ export class ContextStrategyService {
       action: "create",
       branch: branch.name,
       parent: branch.parent,
+      topic: this.formatTopicLabel(branch.topic),
     };
   }
 
@@ -173,7 +175,7 @@ export class ContextStrategyService {
 
     if (!branch) {
       throw new Error(
-        "Нет активной ветки. Создайте ветку командой /branch create <name>.",
+        "Нет активной тематической ветки. Включите /branch auto on и отправьте сообщение.",
       );
     }
 
@@ -227,49 +229,12 @@ export class ContextStrategyService {
     };
   }
 
-  async createCheckpoint(messages) {
-    this.state.checkpoint = {
-      createdAt: new Date().toISOString(),
-      messages: [...messages],
-    };
-    await this.save();
-  }
-
-  async createBranch(name) {
-    const branchName = this.normalizeBranchName(name);
-
-    if (!branchName) {
-      throw new Error("Укажите имя ветки.");
-    }
-
-    if (!this.state.checkpoint) {
-      throw new Error(
-        "Сначала сохраните checkpoint командой /branch checkpoint.",
-      );
-    }
-
-    const sourceMessages = this.state.checkpoint.messages;
-    this.state.branches[branchName] = {
-      name: branchName,
-      parent: null,
-      children: [],
-      topic: branchName,
-      keywords: this.extractTopicKeywords(branchName),
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-      messages: [...sourceMessages],
-    };
-    this.state.activeBranch = branchName;
-    await this.save();
-    return this.state.branches[branchName];
-  }
-
   async createAutoBranch(content, fallbackMessages, keywords) {
     const parent = this.state.activeBranch;
     const parentBranch = this.getActiveBranch();
     const sourceMessages = parentBranch
       ? parentBranch.messages
-      : this.state.checkpoint?.messages || fallbackMessages;
+      : fallbackMessages;
     const topic = this.makeTopic(keywords) || "topic";
     const branchName = this.nextAutoBranchName(topic);
 
@@ -299,18 +264,6 @@ export class ContextStrategyService {
     return this.state.branches[branchName];
   }
 
-  async switchBranch(name) {
-    const branchName = this.normalizeBranchName(name);
-
-    if (!this.state.branches[branchName]) {
-      throw new Error(`Ветка не найдена: ${branchName}`);
-    }
-
-    this.state.activeBranch = branchName;
-    await this.save();
-    return this.state.branches[branchName];
-  }
-
   getBranches() {
     return Object.values(this.state.branches).map((branch) => {
       return {
@@ -333,6 +286,15 @@ export class ContextStrategyService {
     return this.state.branches[this.state.activeBranch] || null;
   }
 
+  getCurrentTopicLabel() {
+    if (!this.isBranching() || !this.isAutoBranching()) {
+      return null;
+    }
+
+    const branch = this.getActiveBranch();
+    return this.formatTopicLabel(branch?.topic || branch?.name || null);
+  }
+
   getStats(defaultMessages) {
     const activeMessages = this.getActiveMessages(defaultMessages);
     const contextMessages = this.getContextMessages(activeMessages);
@@ -344,9 +306,8 @@ export class ContextStrategyService {
       facts: Object.keys(this.state.facts).length,
       branches: Object.keys(this.state.branches).length,
       activeBranch: this.state.activeBranch,
+      currentTopic: this.getCurrentTopicLabel(),
       autoBranching: this.state.autoBranching,
-      checkpointMessages: this.state.checkpoint?.messages.length || 0,
-      checkpointCreatedAt: this.state.checkpoint?.createdAt || null,
       sourceMessages: activeMessages.length,
       contextMessages: contextMessages.length,
     };
@@ -356,7 +317,6 @@ export class ContextStrategyService {
     this.state = {
       strategy: this.config.defaultStrategy,
       facts: {},
-      checkpoint: null,
       activeBranch: null,
       autoBranching: false,
       branchCounter: 0,
@@ -526,7 +486,21 @@ export class ContextStrategyService {
   }
 
   makeTopic(keywords) {
-    return keywords.slice(0, 3).join("-");
+    return keywords.slice(0, 2).join("-");
+  }
+
+  formatTopicLabel(topic) {
+    if (!topic) {
+      return null;
+    }
+
+    const words = String(topic)
+      .toLowerCase()
+      .split(/[\s_-]+/u)
+      .filter(Boolean)
+      .slice(0, 2);
+
+    return words.length > 0 ? words.join(" ") : null;
   }
 
   nextAutoBranchName(topic) {

@@ -130,14 +130,12 @@
 - `clearFacts()` - очищает sticky facts.
 - `getFacts()` - возвращает facts.
 - `getFactsMessage()` - формирует facts-блок для LLM.
-- `createCheckpoint(messages)` - сохраняет точку ветвления.
-- `createBranch(name)` - создает ветку от сохраненного checkpoint.
 - `createAutoBranch(content, fallbackMessages, keywords)` - создает дочернюю тематическую ветку.
-- `switchBranch(name)` - переключает активную ветку.
 - `getBranches()` - возвращает список веток.
 - `getActiveBranch()` - возвращает активную ветку.
+- `getCurrentTopicLabel()` - возвращает короткую метку текущей темы для CLI-вывода.
 - `getStats(defaultMessages)` - статистика стратегии, facts и веток.
-- `reset()` - очищает стратегию, facts, checkpoint и ветки.
+- `reset()` - очищает стратегию, facts и ветки.
 - `extractFacts(content)` - достает простые facts из текста.
 - `normalizeBranchName(name)` - нормализует имя ветки.
 - `extractTopicKeywords(content)` - выделяет ключевые слова темы.
