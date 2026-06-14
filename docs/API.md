@@ -56,12 +56,13 @@
 - `inspectRequest(...)` - делает preflight-оценку текущего контекста.
 - `recordSuccess(...)` - записывает успешный LLM-запрос, usage и стоимость.
 - `recordFailure(...)` - записывает ошибочный LLM-запрос и preflight.
-- `getSummary()` - агрегирует токены, стоимость и количество запросов.
+- `getSummary()` - агрегирует токены, стоимость, количество запросов и сумму пользовательских request-токенов.
 - `getRecords()` - возвращает все usage-записи.
 - `getLastRecord()` - возвращает последнюю usage-запись.
 - `getPricingFor(model)` - возвращает цену для модели.
 - `normalizeUsage(usage)` - приводит API usage к единому формату.
 - `calculateCost(...)` - считает стоимость в рублях.
+- `distributeInputCost(...)` - расчетно выделяет стоимость части input, например текущего пользовательского запроса.
 - `estimateTextTokens(text)` - приблизительно оценивает токены текста.
 - `estimateMessageTokens(message)` - оценивает токены одного сообщения.
 - `estimateMessagesTokens(messages)` - оценивает токены массива сообщений.

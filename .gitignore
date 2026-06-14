@@ -21,6 +21,7 @@ data/history.json
 data/usage.json
 data/compression.json
 data/context-strategy.json
+data/
 
 # Coverage
 coverage/
