@@ -71,17 +71,24 @@ function formatRub(value) {
   return `${value.toFixed(6)} ₽`;
 }
 
-function buildStatusLine(tokenAccounting) {
+function buildStatusLine(tokenAccounting, contextStrategy) {
   const summary = tokenAccounting.getSummary();
-  return [
+  const parts = [
     `Диалог: ${summary.totalTokens} tokens`,
     `запросы: ${summary.currentRequestTokens} tokens`,
     `стоимость: ${formatRub(summary.totalCostRub)}`,
-  ].join(" | ");
+  ];
+  const topic = contextStrategy?.getCurrentTopicLabel();
+
+  if (topic) {
+    parts.unshift(`ветка: ${topic}`);
+  }
+
+  return parts.join(" | ");
 }
 
-function buildPrompt(tokenAccounting) {
-  return `[${buildStatusLine(tokenAccounting)}]\n> `;
+function buildPrompt(tokenAccounting, contextStrategy) {
+  return `[${buildStatusLine(tokenAccounting, contextStrategy)}]\n> `;
 }
 
 function printInfo({
@@ -486,7 +493,7 @@ async function main() {
   });
 
   function promptUser() {
-    rl.setPrompt(buildPrompt(tokenAccounting));
+    rl.setPrompt(buildPrompt(tokenAccounting, contextStrategy));
     rl.prompt();
   }
 
