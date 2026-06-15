@@ -759,7 +759,10 @@ async function main() {
       await history.clear();
       await compression.reset();
       await contextStrategy.reset();
-      console.log("История очищена.");
+      await tokenAccounting.clear();
+      console.log(
+        "История, summary, стратегии контекста и статистика токенов очищены.",
+      );
       promptUser();
       continue;
     }
