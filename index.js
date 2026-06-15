@@ -648,7 +648,8 @@ async function main() {
     if (command === "/clear") {
       await history.clear();
       await compression.reset();
-      console.log("История очищена.");
+      await tokenAccounting.clear();
+      console.log("История, summary и статистика токенов очищены.");
       promptUser();
       continue;
     }
