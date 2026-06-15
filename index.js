@@ -7,6 +7,7 @@ import { resolve } from "node:path";
 import { AssistantAgent } from "./agents/assistant-agent.js";
 import { agentConfig } from "./config/agent-config.js";
 import { CompressionService } from "./services/compression.js";
+import { DemoScriptService } from "./services/demo-script.js";
 import { FileContextService } from "./services/file-context.js";
 import { HistoryService } from "./services/history.js";
 import { LlmService } from "./services/llm.js";
@@ -49,6 +50,11 @@ function printHelp() {
   console.log("/compression on|off Включить или выключить сжатие");
   console.log("/compression rebuild Пересобрать summary");
   console.log("/compression reset Очистить summary");
+  console.log("/demo load <path> Загрузить демо-сообщения из файла");
+  console.log("/demo next Подставить следующее демо-сообщение");
+  console.log("/demo status Состояние демо-режима");
+  console.log("/demo reset Вернуться к первому демо-сообщению");
+  console.log("/demo clear Отключить демо-файл");
   console.log("/attach-file <path> Подключить файл");
   console.log("/attach-folder <path> Подключить папку");
   console.log("/files     Подключенные файлы");
@@ -187,6 +193,24 @@ function printCompression(compression, history) {
   console.log(`Compressed history tokens: ${stats.compressedHistoryTokens}`);
   console.log(`Summary tokens: ${stats.summaryTokens}`);
   console.log(`Estimated saved tokens: ${stats.savedTokens}`);
+  console.log("");
+}
+
+function printDemoStatus(demoScript) {
+  const stats = demoScript.getStats();
+
+  if (!demoScript.isLoaded()) {
+    console.log("Демо-файл не загружен.");
+    return;
+  }
+
+  console.log("");
+  console.log("=== Demo Script ===");
+  console.log(`File: ${stats.filePath}`);
+  console.log(`Messages: ${stats.total}`);
+  console.log(`Used: ${stats.sent}`);
+  console.log(`Remaining: ${stats.remaining}`);
+  console.log(`Next: ${stats.nextIndex || "-"}`);
   console.log("");
 }
 
@@ -342,6 +366,9 @@ async function main() {
     config: agentConfig.files,
     tokenAccounting,
   });
+  const demoScript = new DemoScriptService({
+    cwd: process.cwd(),
+  });
 
   const llm = new LlmService({
     apiKey: process.env.PROXYAPI_KEY || process.env.OPENAI_API_KEY,
@@ -373,9 +400,13 @@ async function main() {
     prompt: "> ",
   });
 
-  function promptUser() {
+  function promptUser(prefill = "") {
     rl.setPrompt(buildPrompt(tokenAccounting));
     rl.prompt();
+
+    if (prefill) {
+      rl.write(prefill);
+    }
   }
 
   async function shutdown() {
@@ -480,6 +511,69 @@ async function main() {
       await compression.ensureCompressed(history.getMessages());
       console.log("Summary пересобран.");
       printCompression(compression, history);
+      promptUser();
+      continue;
+    }
+
+    if (command.startsWith("/demo load ")) {
+      const filePath = command.slice("/demo load ".length).trim();
+
+      if (!filePath) {
+        console.log("Укажите путь к файлу.");
+        promptUser();
+        continue;
+      }
+
+      try {
+        const stats = await demoScript.load(filePath);
+        console.log(
+          `Демо-файл загружен: ${stats.total} сообщений. Используйте /demo next.`,
+        );
+      } catch (error) {
+        console.error(`Ошибка демо-файла: ${error.message}`);
+      }
+
+      promptUser();
+      continue;
+    }
+
+    if (command === "/demo next") {
+      try {
+        const item = demoScript.next();
+        console.log(
+          `Демо-сообщение ${item.index}/${item.total} подставлено. Отредактируйте при необходимости и нажмите Enter для отправки.`,
+        );
+        promptUser(item.message);
+      } catch (error) {
+        console.error(`Ошибка демо-режима: ${error.message}`);
+        promptUser();
+      }
+
+      continue;
+    }
+
+    if (command === "/demo status") {
+      printDemoStatus(demoScript);
+      promptUser();
+      continue;
+    }
+
+    if (command === "/demo reset") {
+      if (!demoScript.isLoaded()) {
+        console.log("Демо-файл не загружен.");
+        promptUser();
+        continue;
+      }
+
+      demoScript.reset();
+      console.log("Демо-сценарий сброшен к первому сообщению.");
+      promptUser();
+      continue;
+    }
+
+    if (command === "/demo clear") {
+      demoScript.clear();
+      console.log("Демо-файл отключен.");
       promptUser();
       continue;
     }

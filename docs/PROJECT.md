@@ -14,6 +14,7 @@
 - `services/token-accounting.js` - учет токенов и стоимости.
 - `services/file-context.js` - временное подключение локальных файлов в контекст.
 - `services/compression.js` - сжатие старой истории в единый summary.
+- `services/demo-script.js` - подстановка демо-сообщений из внешнего файла.
 - `config/agent-config.js` - модель, пути, лимиты, цены и настройки.
 - `config/system-prompt.md` - роль и поведение агента.
 
@@ -99,10 +100,12 @@ Runtime-файлы игнорируются Git:
 - В LLM-контекст идет один summary последней версии плюс свежие сообщения.
 - Полная история остается в `data/history.json`.
 - Summary хранится отдельно в `data/compression.json`.
+- Демо-режим подставляет пользовательские сообщения из файла без автоматической отправки.
 
 Ключевые файлы:
 
 - `services/compression.js` - состояние сжатия, пересчет summary, выбор сообщений для контекста.
+- `services/demo-script.js` - загрузка файла сценария и выдача следующего сообщения.
 - `agents/assistant-agent.js` - вызывает компрессию перед LLM-запросом.
 - `services/token-accounting.js` - показывает raw/compressed history tokens и экономию.
 - `index.js` - команды управления сжатием.
@@ -125,6 +128,11 @@ Runtime-файлы игнорируются Git:
 - `/compression off` - выключить сжатие.
 - `/compression rebuild` - пересобрать summary.
 - `/compression reset` - очистить summary.
+- `/demo load <path>` - загрузить демо-сообщения из файла.
+- `/demo next` - подставить следующее демо-сообщение в строку ввода.
+- `/demo status` - показать прогресс демо-сценария.
+- `/demo reset` - начать демо-сценарий сначала.
+- `/demo clear` - отключить демо-файл.
 - `/exit` - сохранить данные и выйти.
 
 ## Быстрая проверка
@@ -162,3 +170,13 @@ node index.js
 /compression
 /usage
 ```
+
+Проверка демо-режима для `task-9`:
+
+```text
+/demo load examples/task-9-demo-script.txt
+/demo status
+/demo next
+```
+
+После `/demo next` сообщение только подставляется в строку ввода. Для отправки нажмите Enter вручную; перед отправкой текст можно отредактировать.
