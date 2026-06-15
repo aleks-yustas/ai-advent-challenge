@@ -8,8 +8,7 @@ export const agentConfig = {
   compressionFile: "data/compression.json",
   contextLimitTokens: 128_000,
   compression: {
-    recentMessages: 10,
-    chunkSize: 10,
+    recentMessages: 6,
   },
   files: {
     maxFiles: 50,

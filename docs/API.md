@@ -97,12 +97,12 @@
 - `isEnabled()` - показывает, включено ли сжатие.
 - `setEnabled(enabled)` - включает или выключает сжатие.
 - `reset({ keepEnabled })` - очищает summary и счетчики.
-- `ensureCompressed(historyMessages)` - обновляет summary, если накопилось достаточно старых сообщений.
+- `ensureCompressed(historyMessages)` - обновляет summary, когда за пределами последних 6 сообщений появляется несжатая история.
 - `getContextMessages(historyMessages)` - возвращает summary плюс последние сообщения или полную историю.
 - `getSummaryMessage()` - формирует сообщение summary для LLM-контекста.
 - `getStats(historyMessages)` - возвращает статистику сжатия и экономии токенов.
 - `reconcileWithHistory(historyMessages)` - сбрасывает summary, если история была очищена/укорочена.
-- `hasCompressibleChunk(historyMessages)` - проверяет, есть ли блок из 10 сообщений для сжатия.
+- `hasCompressibleMessages(historyMessages)` - проверяет, есть ли сообщения старше raw-окна для сжатия.
 - `updateSummary(chunk, start, end)` - пересчитывает единый накопительный summary.
 - `formatChunk(chunk, start)` - форматирует блок сообщений для summarization prompt.
 - `normalizeSummary(state)` - мигрирует старый формат summary при загрузке.
@@ -131,7 +131,7 @@
 - `name`, `version`, `model` - метаданные.
 - `promptFile`, `historyFile`, `usageFile`, `compressionFile` - пути runtime-файлов.
 - `contextLimitTokens` - локальная оценка лимита контекста.
-- `compression` - размер окна свежих сообщений и размер блока для summary.
+- `compression` - размер окна свежих сообщений, которые остаются без summary.
 - `files` - лимиты и поддерживаемые расширения файлов.
 - `pricing` - локальная таблица цен ProxyAPI для расчета стоимости.
 

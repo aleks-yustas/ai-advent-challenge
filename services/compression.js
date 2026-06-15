@@ -78,9 +78,12 @@ export class CompressionService {
 
     this.reconcileWithHistory(historyMessages);
 
-    while (this.hasCompressibleChunk(historyMessages)) {
+    while (this.hasCompressibleMessages(historyMessages)) {
       const start = this.state.summarizedMessageCount;
-      const end = start + this.config.chunkSize;
+      const end = Math.max(
+        historyMessages.length - this.config.recentMessages,
+        start,
+      );
       const chunk = historyMessages.slice(start, end);
       const summary = await this.updateSummary(chunk, start, end);
 
@@ -139,9 +142,12 @@ export class CompressionService {
     return {
       enabled: this.isEnabled(),
       recentMessages: this.config.recentMessages,
-      chunkSize: this.config.chunkSize,
       totalMessages: historyMessages.length,
       summarizedMessageCount: this.state.summarizedMessageCount,
+      rawRecentMessageCount: Math.max(
+        historyMessages.length - this.state.summarizedMessageCount,
+        0,
+      ),
       summaryVersion: this.state.summaryVersion,
       hasSummary: Boolean(this.state.summary),
       rawHistoryTokens,
@@ -161,13 +167,13 @@ export class CompressionService {
     this.state.summaryVersion = 0;
   }
 
-  hasCompressibleChunk(historyMessages) {
+  hasCompressibleMessages(historyMessages) {
     const unsummarizedMessages =
       historyMessages.length -
       this.state.summarizedMessageCount -
       this.config.recentMessages;
 
-    return unsummarizedMessages >= this.config.chunkSize;
+    return unsummarizedMessages > 0;
   }
 
   async updateSummary(chunk, start, end) {

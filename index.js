@@ -179,20 +179,51 @@ function printFiles(fileContext) {
 
 function printCompression(compression, history) {
   const stats = compression.getStats(history.getMessages());
+  const historyMessages = history.getMessages();
+  const summaryMessage = compression.getSummaryMessage();
+  const recentMessages =
+    stats.rawRecentMessageCount > 0
+      ? historyMessages.slice(-stats.rawRecentMessageCount)
+      : [];
 
   console.log("");
   console.log("=== Compression ===");
   console.log(`Mode: ${stats.enabled ? "on" : "off"}`);
   console.log(`Recent messages kept: ${stats.recentMessages}`);
-  console.log(`Chunk size: ${stats.chunkSize}`);
   console.log(`Total history messages: ${stats.totalMessages}`);
   console.log(`Summarized messages: ${stats.summarizedMessageCount}`);
+  console.log(`Raw recent messages in context: ${stats.rawRecentMessageCount}`);
   console.log(`Has summary: ${stats.hasSummary ? "yes" : "no"}`);
   console.log(`Summary version: ${stats.summaryVersion}`);
   console.log(`Raw history tokens: ${stats.rawHistoryTokens}`);
   console.log(`Compressed history tokens: ${stats.compressedHistoryTokens}`);
   console.log(`Summary tokens: ${stats.summaryTokens}`);
   console.log(`Estimated saved tokens: ${stats.savedTokens}`);
+
+  if (stats.enabled) {
+    console.log("");
+    console.log("=== LLM Context With Compression ===");
+
+    if (summaryMessage) {
+      console.log("[SUMMARY MESSAGE]");
+      console.log(summaryMessage.content);
+      console.log("");
+    } else {
+      console.log("[SUMMARY MESSAGE]");
+      console.log("Summary пока не создан: история еще помещается в raw-окно.");
+      console.log("");
+    }
+
+    console.log(`[RAW RECENT MESSAGES: ${recentMessages.length}]`);
+    for (const [index, message] of recentMessages.entries()) {
+      const absoluteIndex =
+        historyMessages.length - recentMessages.length + index + 1;
+      console.log(`[${absoluteIndex}] ${message.role.toUpperCase()}`);
+      console.log(message.content);
+      console.log("");
+    }
+  }
+
   console.log("");
 }
 
@@ -502,6 +533,7 @@ async function main() {
     }
 
     if (command === "/compression") {
+      await compression.ensureCompressed(history.getMessages());
       printCompression(compression, history);
       promptUser();
       continue;
