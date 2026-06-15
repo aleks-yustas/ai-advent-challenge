@@ -380,6 +380,21 @@ function printAnswerUsage(preflight, lastRecord) {
   );
 }
 
+function printCompressionUpdate(compressionUpdate) {
+  if (!compressionUpdate?.updated) {
+    return;
+  }
+
+  console.log("=== Summary Updated ===");
+  for (const update of compressionUpdate.updates) {
+    console.log(
+      `Summary version ${update.summaryVersion}: сжато сообщений всего ${update.summarizedMessageCount}, новый блок ${update.lastChunkMessageCount} сообщений.`,
+    );
+    console.log(update.summary.content);
+    console.log("");
+  }
+}
+
 async function main() {
   const systemPrompt = await loadSystemPrompt(promptPath);
   const role = extractRole(systemPrompt);
@@ -726,6 +741,7 @@ async function main() {
       console.log("");
       console.log(result.answer);
       console.log("");
+      printCompressionUpdate(result.compressionUpdate);
       printAnswerUsage(result.preflight, tokenAccounting.getLastRecord());
       console.log("");
       promptNextDemoMessage({ silentInactive: true });

@@ -98,7 +98,7 @@
 - `getSummarySystemPrompt()` - возвращает prompt, по которому LLM формирует summary.
 - `setEnabled(enabled)` - включает или выключает сжатие.
 - `reset({ keepEnabled })` - очищает summary и счетчики.
-- `ensureCompressed(historyMessages)` - обновляет summary, когда за пределами последних 6 сообщений появляется несжатая история.
+- `ensureCompressed(historyMessages)` - обновляет summary, когда за пределами последних 6 сообщений появляется несжатая история, и возвращает сведения об обновлении.
 - `getContextMessages(historyMessages)` - возвращает summary плюс последние сообщения или полную историю.
 - `getSummaryMessage()` - формирует сообщение summary для LLM-контекста.
 - `getStats(historyMessages)` - возвращает статистику сжатия и экономии токенов.

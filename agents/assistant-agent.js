@@ -21,7 +21,9 @@ export class AssistantAgent {
     const historyBeforeRequest = this.history.getMessages();
     this.history.addUser(prompt);
     await this.history.save();
-    await this.compression.ensureCompressed(this.history.getMessages());
+    const compressionUpdate = await this.compression.ensureCompressed(
+      this.history.getMessages(),
+    );
 
     const messages = this.buildContext();
     const fullHistoryMessages = this.history.getMessages();
@@ -55,6 +57,7 @@ export class AssistantAgent {
         answer: result.text,
         preflight,
         usage: result.usage,
+        compressionUpdate,
       };
     } catch (error) {
       await this.tokenAccounting.recordFailure({

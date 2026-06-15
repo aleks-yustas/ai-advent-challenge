@@ -79,10 +79,15 @@ export class CompressionService {
 
   async ensureCompressed(historyMessages) {
     if (!this.isEnabled()) {
-      return;
+      return {
+        updated: false,
+        updates: [],
+        summary: this.state.summary,
+      };
     }
 
     this.reconcileWithHistory(historyMessages);
+    const updates = [];
 
     while (this.hasCompressibleMessages(historyMessages)) {
       const start = this.state.summarizedMessageCount;
@@ -97,7 +102,21 @@ export class CompressionService {
       this.state.summaryVersion += 1;
       this.state.summarizedMessageCount = end;
       await this.save();
+
+      updates.push({
+        summaryVersion: this.state.summaryVersion,
+        summarizedMessageCount: this.state.summarizedMessageCount,
+        range: summary.range,
+        lastChunkMessageCount: summary.lastChunkMessageCount,
+        summary,
+      });
     }
+
+    return {
+      updated: updates.length > 0,
+      updates,
+      summary: this.state.summary,
+    };
   }
 
   getContextMessages(historyMessages) {
