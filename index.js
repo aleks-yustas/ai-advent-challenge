@@ -51,7 +51,7 @@ function printHelp() {
   console.log("/compression rebuild Пересобрать summary");
   console.log("/compression reset Очистить summary");
   console.log("/demo load <path> Загрузить демо-сообщения из файла");
-  console.log("/demo next Подставить следующее демо-сообщение");
+  console.log("/demo next Подставить следующее демо-сообщение вручную");
   console.log("/demo status Состояние демо-режима");
   console.log("/demo reset Вернуться к первому демо-сообщению");
   console.log("/demo clear Отключить демо-файл");
@@ -409,6 +409,30 @@ async function main() {
     }
   }
 
+  function promptNextDemoMessage({ silentInactive = false } = {}) {
+    if (!demoScript.isLoaded()) {
+      if (!silentInactive) {
+        console.log("Демо-файл не загружен.");
+      }
+
+      promptUser();
+      return false;
+    }
+
+    if (!demoScript.hasNext()) {
+      console.log("Демо-сообщения закончились.");
+      promptUser();
+      return false;
+    }
+
+    const item = demoScript.next();
+    console.log(
+      `Демо-сообщение ${item.index}/${item.total} подставлено. Отредактируйте при необходимости и нажмите Enter для отправки.`,
+    );
+    promptUser(item.message);
+    return true;
+  }
+
   async function shutdown() {
     await history.save();
     rl.close();
@@ -527,23 +551,20 @@ async function main() {
       try {
         const stats = await demoScript.load(filePath);
         console.log(
-          `Демо-файл загружен: ${stats.total} сообщений. Используйте /demo next.`,
+          `Демо-файл загружен: ${stats.total} сообщений. Первое сообщение будет подставлено автоматически.`,
         );
+        promptNextDemoMessage();
       } catch (error) {
         console.error(`Ошибка демо-файла: ${error.message}`);
+        promptUser();
       }
 
-      promptUser();
       continue;
     }
 
     if (command === "/demo next") {
       try {
-        const item = demoScript.next();
-        console.log(
-          `Демо-сообщение ${item.index}/${item.total} подставлено. Отредактируйте при необходимости и нажмите Enter для отправки.`,
-        );
-        promptUser(item.message);
+        promptNextDemoMessage();
       } catch (error) {
         console.error(`Ошибка демо-режима: ${error.message}`);
         promptUser();
@@ -567,7 +588,7 @@ async function main() {
 
       demoScript.reset();
       console.log("Демо-сценарий сброшен к первому сообщению.");
-      promptUser();
+      promptNextDemoMessage();
       continue;
     }
 
@@ -672,6 +693,8 @@ async function main() {
       console.log("");
       printAnswerUsage(result.preflight, tokenAccounting.getLastRecord());
       console.log("");
+      promptNextDemoMessage({ silentInactive: true });
+      continue;
     } catch (error) {
       console.error(`Ошибка: ${error.message}`);
       const lastRecord = tokenAccounting.getLastRecord();
