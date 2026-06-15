@@ -8,6 +8,7 @@ import { AssistantAgent } from "./agents/assistant-agent.js";
 import { agentConfig } from "./config/agent-config.js";
 import { CompressionService } from "./services/compression.js";
 import { ContextStrategyService } from "./services/context-strategy.js";
+import { DemoScriptService } from "./services/demo-script.js";
 import { FileContextService } from "./services/file-context.js";
 import { HistoryService } from "./services/history.js";
 import { LlmService } from "./services/llm.js";
@@ -58,6 +59,11 @@ function printHelp() {
   console.log("/facts clear Очистить facts");
   console.log("/branch graph Граф веток");
   console.log("/branch auto on|off Автопереключение веток по теме");
+  console.log("/demo load <path> Загрузить демо-сценарий");
+  console.log("/demo next Подставить следующее демо-сообщение");
+  console.log("/demo status Статус демо-сценария");
+  console.log("/demo reset Начать демо-сценарий сначала");
+  console.log("/demo clear Отключить демо-сценарий");
   console.log("/attach-file <path> Подключить файл");
   console.log("/attach-folder <path> Подключить папку");
   console.log("/files     Подключенные файлы");
@@ -285,6 +291,24 @@ function printBranchRoute(route) {
   }
 }
 
+function printDemoStatus(demoScript) {
+  const stats = demoScript.getStats();
+
+  if (!demoScript.isLoaded()) {
+    console.log("Демо-файл не загружен.");
+    return;
+  }
+
+  console.log("");
+  console.log("=== Demo Script ===");
+  console.log(`File: ${stats.filePath}`);
+  console.log(`Messages: ${stats.total}`);
+  console.log(`Used: ${stats.sent}`);
+  console.log(`Remaining: ${stats.remaining}`);
+  console.log(`Next: ${stats.nextIndex || "-"}`);
+  console.log("");
+}
+
 function printUsage({
   tokenAccounting,
   systemPrompt,
@@ -455,6 +479,10 @@ async function main() {
     tokenAccounting,
   });
 
+  const demoScript = new DemoScriptService({
+    cwd: process.cwd(),
+  });
+
   const llm = new LlmService({
     apiKey: process.env.PROXYAPI_KEY || process.env.OPENAI_API_KEY,
     baseURL: process.env.OPENAI_BASE_URL || "https://api.proxyapi.ru/openai/v1",
@@ -492,9 +520,37 @@ async function main() {
     prompt: "> ",
   });
 
-  function promptUser() {
+  function promptUser(prefill = "") {
     rl.setPrompt(buildPrompt(tokenAccounting, contextStrategy));
     rl.prompt();
+
+    if (prefill) {
+      rl.write(prefill);
+    }
+  }
+
+  function promptNextDemoMessage({ silentInactive = false } = {}) {
+    if (!demoScript.isLoaded()) {
+      if (!silentInactive) {
+        console.log("Демо-файл не загружен.");
+        promptUser();
+      }
+
+      return false;
+    }
+
+    if (!demoScript.hasNext()) {
+      console.log("Демо-сообщения закончились.");
+      promptUser();
+      return false;
+    }
+
+    const item = demoScript.next();
+    console.log(
+      `Демо-сообщение ${item.index}/${item.total} подставлено. Отредактируйте при необходимости и нажмите Enter для отправки.`,
+    );
+    promptUser(item.message);
+    return true;
   }
 
   async function shutdown() {
@@ -656,6 +712,60 @@ async function main() {
       continue;
     }
 
+    if (command.startsWith("/demo load ")) {
+      const filePath = command.slice("/demo load ".length).trim();
+
+      if (!filePath) {
+        console.log("Укажите путь к демо-файлу.");
+        promptUser();
+        continue;
+      }
+
+      try {
+        const stats = await demoScript.load(filePath);
+        console.log(
+          `Демо-сценарий загружен: ${stats.total} сообщений. Первое сообщение будет подставлено сейчас.`,
+        );
+        promptNextDemoMessage();
+      } catch (error) {
+        console.error(`Ошибка загрузки демо-сценария: ${error.message}`);
+        promptUser();
+      }
+
+      continue;
+    }
+
+    if (command === "/demo next") {
+      promptNextDemoMessage();
+      continue;
+    }
+
+    if (command === "/demo status") {
+      printDemoStatus(demoScript);
+      promptUser();
+      continue;
+    }
+
+    if (command === "/demo reset") {
+      if (!demoScript.isLoaded()) {
+        console.log("Демо-файл не загружен.");
+        promptUser();
+        continue;
+      }
+
+      demoScript.reset();
+      console.log("Демо-сценарий сброшен к первому сообщению.");
+      promptNextDemoMessage();
+      continue;
+    }
+
+    if (command === "/demo clear") {
+      demoScript.clear();
+      console.log("Демо-сценарий отключен.");
+      promptUser();
+      continue;
+    }
+
     if (command === "/compression") {
       printCompression(compression, history);
       promptUser();
@@ -797,6 +907,9 @@ async function main() {
         contextStrategy.getCurrentTopicLabel(),
       );
       console.log("");
+      if (promptNextDemoMessage({ silentInactive: true })) {
+        continue;
+      }
     } catch (error) {
       console.error(`Ошибка: ${error.message}`);
       const lastRecord = tokenAccounting.getLastRecord();
