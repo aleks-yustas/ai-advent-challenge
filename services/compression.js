@@ -3,10 +3,12 @@ import { dirname } from "node:path";
 
 const SUMMARY_SYSTEM_PROMPT = `
 Ты обновляешь единый summary истории диалога для будущего AI-агента.
-Сохраняй факты, имена, цели пользователя, решения, команды, ошибки и важные предпочтения.
 Объединяй старый summary и новый блок сообщений в один актуальный summary.
 Не добавляй новых фактов.
-Пиши кратко, но так, чтобы агент мог продолжить диалог без полной истории.
+Сжимай очень агрессивно: итоговый summary должен быть не длиннее 4-5 коротких предложений.
+Оставляй только самые важные факты, финальные решения, запреты и числовые ограничения.
+Без списков, заголовков, markdown-таблиц и подробных объяснений.
+Если детали конфликтуют, сохраняй только последнее актуальное решение.
 `.trim();
 
 export class CompressionService {
@@ -197,6 +199,8 @@ export class CompressionService {
       },
     ]);
 
+    const compressedSummary = this.compactSummaryText(result.text);
+
     return {
       range: {
         start: 0,
@@ -206,9 +210,19 @@ export class CompressionService {
       sourceMessageCount: end,
       lastChunkMessageCount: chunk.length,
       lastChunkTokens: this.tokenAccounting.estimateMessagesTokens(chunk),
-      summaryTokens: this.tokenAccounting.estimateTextTokens(result.text),
-      content: result.text,
+      summaryTokens: this.tokenAccounting.estimateTextTokens(compressedSummary),
+      content: compressedSummary,
     };
+  }
+
+  compactSummaryText(text) {
+    return String(text)
+      .replace(/\s+/g, " ")
+      .split(/(?<=[.!?])\s+/u)
+      .map((sentence) => sentence.trim())
+      .filter(Boolean)
+      .slice(0, 5)
+      .join(" ");
   }
 
   formatChunk(chunk, start) {

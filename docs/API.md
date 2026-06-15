@@ -104,6 +104,7 @@
 - `reconcileWithHistory(historyMessages)` - сбрасывает summary, если история была очищена/укорочена.
 - `hasCompressibleMessages(historyMessages)` - проверяет, есть ли сообщения старше raw-окна для сжатия.
 - `updateSummary(chunk, start, end)` - пересчитывает единый накопительный summary.
+- `compactSummaryText(text)` - нормализует summary и оставляет не больше 5 предложений.
 - `formatChunk(chunk, start)` - форматирует блок сообщений для summarization prompt.
 - `normalizeSummary(state)` - мигрирует старый формат summary при загрузке.
 
