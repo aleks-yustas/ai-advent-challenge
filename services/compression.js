@@ -58,6 +58,10 @@ export class CompressionService {
     return this.state.enabled;
   }
 
+  getSummarySystemPrompt() {
+    return SUMMARY_SYSTEM_PROMPT;
+  }
+
   async setEnabled(enabled) {
     this.state.enabled = enabled;
     await this.save();

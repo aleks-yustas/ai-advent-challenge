@@ -199,6 +199,9 @@ function printCompression(compression, history) {
   console.log(`Compressed history tokens: ${stats.compressedHistoryTokens}`);
   console.log(`Summary tokens: ${stats.summaryTokens}`);
   console.log(`Estimated saved tokens: ${stats.savedTokens}`);
+  console.log("");
+  console.log("=== Compression Prompt ===");
+  console.log(compression.getSummarySystemPrompt());
 
   if (stats.enabled) {
     console.log("");

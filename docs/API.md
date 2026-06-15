@@ -95,6 +95,7 @@
 - `load()` - загружает состояние сжатия из `data/compression.json`.
 - `save()` - сохраняет состояние сжатия.
 - `isEnabled()` - показывает, включено ли сжатие.
+- `getSummarySystemPrompt()` - возвращает prompt, по которому LLM формирует summary.
 - `setEnabled(enabled)` - включает или выключает сжатие.
 - `reset({ keepEnabled })` - очищает summary и счетчики.
 - `ensureCompressed(historyMessages)` - обновляет summary, когда за пределами последних 6 сообщений появляется несжатая история.
