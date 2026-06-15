@@ -451,7 +451,8 @@ async function main() {
 
     if (command === "/clear") {
       await history.clear();
-      console.log("История очищена.");
+      await tokenAccounting.clear();
+      console.log("История и статистика токенов очищены.");
       promptUser();
       continue;
     }
