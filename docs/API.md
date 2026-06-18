@@ -123,7 +123,7 @@
 - `isBranching()` - проверяет активность branching-режима.
 - `isAutoBranching()` - проверяет, включена ли автоматическая маршрутизация веток.
 - `setAutoBranching(enabled)` - включает или выключает auto branching.
-- `routeUserMessage(content, defaultMessages)` - выбирает или создает ветку по теме сообщения.
+- `routeUserMessage(content, defaultMessages)` - отправляет текущий контекст веток в LLM-router и получает решение `keep`, `switch` или `create`.
 - `getActiveMessages(defaultMessages)` - возвращает основную историю или активную ветку.
 - `getContextMessages(messages)` - применяет выбранную стратегию к сообщениям.
 - `addMessage(role, content)` - добавляет сообщение в активную ветку.
@@ -132,7 +132,8 @@
 - `clearFacts()` - очищает sticky facts.
 - `getFacts()` - возвращает facts.
 - `getFactsMessage()` - формирует facts-блок для LLM.
-- `createAutoBranch(content, fallbackMessages, keywords)` - создает дочернюю тематическую ветку.
+- `decideBranchRoute(content)` - запрашивает у модели решение по ветвлению.
+- `createBranchFromDecision(...)` - создает новую ветку из решения роутера.
 - `getBranches()` - возвращает список веток.
 - `getActiveBranch()` - возвращает активную ветку.
 - `getActiveSystemPrompt(baseSystemPrompt)` - добавляет prompt активной ветки к базовому system prompt.
@@ -144,7 +145,8 @@
 - `normalizeBranchName(name)` - нормализует имя ветки.
 - `extractTopicKeywords(content)` - выделяет ключевые слова темы.
 - `similarity(left, right)` - считает похожесть темы и ветки.
-- `findBestBranch(keywords)` - ищет наиболее похожую ветку.
+- `buildRouterMessages(content)` - подготавливает контекст текущей ветки, других веток и нового сообщения для LLM-router.
+- `parseRouterDecision(text)` - нормализует JSON-ответ роутера.
 - `createBranchSystemPrompt(...)` - формирует тематический system prompt для ветки.
 
 ## `services/demo-script.js`

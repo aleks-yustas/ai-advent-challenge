@@ -17,6 +17,16 @@ export const agentConfig = {
     slidingWindowMessages: 10,
     factsWindowMessages: 10,
     autoBranchSimilarity: 0.18,
+    branchingRouter: {
+      recentConversationMessages: 8,
+      activeBranchMessages: 6,
+      branchPreviewMessages: 4,
+      candidateBranches: 6,
+      minMessagesBeforeCreate: 4,
+      switchConfidenceThreshold: 0.7,
+      createConfidenceThreshold: 0.8,
+      historyLimit: 30,
+    },
   },
   files: {
     maxFiles: 50,

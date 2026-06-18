@@ -4,26 +4,38 @@ import { dirname } from "node:path";
 const STRATEGIES = new Set(["full", "sliding", "facts", "branching"]);
 
 export class ContextStrategyService {
-  constructor({ statePath, config }) {
+  constructor({ statePath, config, llm }) {
     this.statePath = statePath;
     this.config = config;
-    this.state = {
-      strategy: config.defaultStrategy,
+    this.llm = llm;
+    this.state = this.createDefaultState();
+  }
+
+  createDefaultState() {
+    return {
+      strategy: this.config.defaultStrategy,
       facts: {},
       activeBranch: null,
       autoBranching: false,
       branchCounter: 0,
       branches: {},
-      conversationHistory: [], // Новая: история всего диалога
-      topicTransitions: [], // Новая: история переходов между темами
+      conversationHistory: [],
+      topicTransitions: [],
     };
-    this.messageBuffer = []; // Буфер для анализа
   }
 
   async load() {
     try {
       const rawState = await readFile(this.statePath, "utf8");
       const state = JSON.parse(rawState);
+      const branches =
+        state.branches && typeof state.branches === "object"
+          ? Object.fromEntries(
+              Object.entries(state.branches).map(([name, branch]) => {
+                return [name, this.normalizeBranchState(name, branch)];
+              }),
+            )
+          : {};
 
       this.state = {
         strategy: STRATEGIES.has(state.strategy)
@@ -34,12 +46,13 @@ export class ContextStrategyService {
         activeBranch: state.activeBranch || null,
         autoBranching: Boolean(state.autoBranching),
         branchCounter: Number(state.branchCounter) || 0,
-        branches:
-          state.branches && typeof state.branches === "object"
-            ? state.branches
-            : {},
-        conversationHistory: state.conversationHistory || [],
-        topicTransitions: state.topicTransitions || [],
+        branches,
+        conversationHistory: Array.isArray(state.conversationHistory)
+          ? state.conversationHistory
+          : [],
+        topicTransitions: Array.isArray(state.topicTransitions)
+          ? state.topicTransitions
+          : [],
       };
     } catch (error) {
       if (error.code !== "ENOENT") {
@@ -48,6 +61,38 @@ export class ContextStrategyService {
 
       await this.save();
     }
+  }
+
+  normalizeBranchState(name, branch) {
+    const topic = branch?.topic || name;
+
+    return {
+      name,
+      parent: branch?.parent || null,
+      children: Array.isArray(branch?.children) ? branch.children : [],
+      topic,
+      summary:
+        typeof branch?.summary === "string" && branch.summary.trim()
+          ? branch.summary.trim()
+          : this.formatTopicLabel(topic) || "общий диалог",
+      keywords: this.sanitizeKeywords(branch?.keywords),
+      systemPrompt:
+        typeof branch?.systemPrompt === "string" && branch.systemPrompt.trim()
+          ? branch.systemPrompt
+          : this.createBranchSystemPrompt({
+              topic,
+              summary: branch?.summary || "",
+              keywords: this.sanitizeKeywords(branch?.keywords),
+              trigger: branch?.trigger || "",
+            }),
+      createdAt: branch?.createdAt || new Date().toISOString(),
+      updatedAt: branch?.updatedAt || new Date().toISOString(),
+      lastActive:
+        branch?.lastActive || branch?.updatedAt || new Date().toISOString(),
+      messages: Array.isArray(branch?.messages) ? branch.messages : [],
+      trigger: branch?.trigger || "",
+      returnCount: Number(branch?.returnCount) || 0,
+    };
   }
 
   async save() {
@@ -59,7 +104,6 @@ export class ContextStrategyService {
     );
   }
 
-  // ОСНОВНОЙ МЕТОД С НОВОЙ ЛОГИКОЙ
   async routeUserMessage(content, defaultMessages) {
     if (!this.isBranching() || !this.isAutoBranching()) {
       return {
@@ -69,109 +113,223 @@ export class ContextStrategyService {
       };
     }
 
-    // Добавляем сообщение в историю диалога
-    this.addToConversationHistory(content);
+    if (!this.getActiveBranch()) {
+      const initialDecision = await this.decideBranchRoute(content);
+      const createdBranch = await this.createBranchFromDecision({
+        decision: initialDecision,
+        content,
+        defaultMessages,
+      });
 
-    const keywords = this.extractTopicKeywords(content);
-    const broadTopics = this.extractBroadTopic(content);
-
-    // Анализируем весь диалог для определения реальной темы
-    const dialogAnalysis = this.analyzeFullDialogContext();
-
-    // Проверяем, не является ли текущее сообщение возвратом к предыдущей теме
-    const returnToTopic = this.detectTopicReturn(content, dialogAnalysis);
-
-    if (returnToTopic) {
-      // Возвращаемся к предыдущей ветке
-      const targetBranch = this.state.branches[returnToTopic.branchName];
-      if (targetBranch) {
-        // Обновляем активную ветку
-        this.state.activeBranch = returnToTopic.branchName;
-
-        // Записываем переход
-        this.recordTopicTransition(
-          returnToTopic.branchName,
-          returnToTopic.reason,
-          returnToTopic.confidence
-        );
-
-        // Обогащаем ветку новыми ключевыми словами
-        targetBranch.keywords = this.mergeKeywords(targetBranch.keywords, keywords);
-        targetBranch.updatedAt = new Date().toISOString();
-        targetBranch.returnCount = (targetBranch.returnCount || 0) + 1;
-
-        await this.save();
-
-        return {
-          action: "return",
-          branch: targetBranch.name,
-          topic: this.formatTopicLabel(targetBranch.topic),
-          previousTopic: this.getCurrentTopicLabel(),
-          confidence: returnToTopic.confidence,
-        };
-      }
-    }
-
-    // Анализируем стабильность темы на основе всего диалога
-    const isTopicStable = this.isTopicStableGlobally();
-    const shouldCreateNewBranch = this.shouldCreateBranchGlobal(keywords, broadTopics);
-
-    // Поиск наиболее подходящей существующей ветки
-    const bestMatch = this.findBestBranchGlobal(keywords, broadTopics);
-
-    // Если есть хорошее совпадение и тема стабильна
-    if (bestMatch && bestMatch.score >= this.config.autoBranchSimilarity) {
-      // Если это не текущая ветка, переключаемся
-      if (bestMatch.branch.name !== this.state.activeBranch) {
-        // Проверяем, не было ли это временным отвлечением
-        const wasDistraction = this.wasTemporaryDistraction(bestMatch.branch.name);
-
-        if (!wasDistraction) {
-          this.state.activeBranch = bestMatch.branch.name;
-          this.recordTopicTransition(bestMatch.branch.name, "similarity_match", bestMatch.score);
-
-          // Обновляем ветку
-          bestMatch.branch.keywords = this.mergeKeywords(bestMatch.branch.keywords, keywords);
-          bestMatch.branch.lastActive = new Date().toISOString();
-          bestMatch.branch.updatedAt = new Date().toISOString();
-
-          await this.save();
-
-          return {
-            action: "switch",
-            branch: bestMatch.branch.name,
-            topic: this.formatTopicLabel(bestMatch.branch.topic),
-            score: bestMatch.score,
-          };
-        }
-      }
-
-      // Остаемся в текущей ветке, просто обновляем её
-      const currentBranch = this.getActiveBranch();
-      if (currentBranch) {
-        currentBranch.keywords = this.mergeKeywords(currentBranch.keywords, keywords);
-        currentBranch.updatedAt = new Date().toISOString();
-        await this.save();
-      }
+      this.recordTopicTransition(null, createdBranch.name, "initial_branch", 1);
 
       return {
-        action: "keep",
-        branch: this.state.activeBranch,
-        topic: this.getCurrentTopicLabel(),
+        action: "create",
+        branch: createdBranch.name,
+        parent: createdBranch.parent,
+        topic: this.formatTopicLabel(createdBranch.topic),
       };
     }
 
-    // Проверяем, нужно ли создать новую ветку
-    if (shouldCreateNewBranch && !this.isTemporaryTopic(keywords, broadTopics)) {
-      const branch = await this.createAutoBranchWithContext(
+    const decision = await this.decideBranchRoute(content);
+    return this.applyRouteDecision(decision, content, defaultMessages);
+  }
+
+  async decideBranchRoute(content) {
+    try {
+      const routerMessages = this.buildRouterMessages(content);
+      const result = await this.llm.generate(routerMessages);
+      const decision = this.parseRouterDecision(result.text);
+
+      if (decision) {
+        return decision;
+      }
+    } catch (error) {
+      console.warn(`LLM router fallback: ${error.message}`);
+    }
+
+    return this.buildFallbackDecision(content);
+  }
+
+  buildRouterMessages(content) {
+    const activeBranch = this.getActiveBranch();
+    const branches = this.getBranchesForRouting();
+    const recentConversation = this.state.conversationHistory
+      .slice(-this.config.branchingRouter.recentConversationMessages)
+      .map((entry) => {
+        return {
+          role: entry.role,
+          branch: entry.branch || null,
+          content: this.truncate(entry.content, 240),
+        };
+      });
+
+    const payload = {
+      activeBranch: activeBranch
+        ? {
+            name: activeBranch.name,
+            topic: activeBranch.topic,
+            summary: activeBranch.summary,
+            lastMessages: this.serializeMessages(
+              activeBranch.messages,
+              this.config.branchingRouter.activeBranchMessages,
+            ),
+          }
+        : null,
+      candidateBranches: branches,
+      recentConversation,
+      newUserMessage: content,
+      rules: {
+        preferKeepByDefault: true,
+        minMessagesBeforeCreate:
+          this.config.branchingRouter.minMessagesBeforeCreate,
+        createOnlyForDistinctTopicShift: true,
+        switchWhenUserClearlyReturnsToExistingTopic: true,
+      },
+    };
+
+    return [
+      {
+        role: "system",
+        content: [
+          "Ты роутер тематических веток диалога.",
+          "Твоя задача: решить, оставаться ли в текущей ветке, переключиться на существующую ветку или создать новую.",
+          "Нельзя создавать новую ветку из-за каждого уточнения, подзадачи или переформулировки внутри той же темы.",
+          "По умолчанию выбирай keep.",
+          "Выбирай switch, если новое сообщение явно возвращает пользователя к одной из уже существующих тем.",
+          "Выбирай create только если пользователь действительно начал новый устойчивый сюжет разговора, который не покрыт текущей веткой и не совпадает с уже существующей.",
+          "Новая ветка должна быть крупной темой, а не атомарным вопросом.",
+          "Ответь только JSON без пояснений.",
+          'Формат JSON: {"action":"keep|switch|create","targetBranch":"имя-ветки-или-null","topic":"краткая тема 2-4 слова","summary":"1-2 предложения о теме ветки","keywords":["слово1","слово2"],"confidence":0.0,"reason":"краткая причина"}',
+        ].join("\n"),
+      },
+      {
+        role: "user",
+        content: JSON.stringify(payload, null, 2),
+      },
+    ];
+  }
+
+  parseRouterDecision(text) {
+    const match = String(text).match(/\{[\s\S]*\}/);
+
+    if (!match) {
+      return null;
+    }
+
+    try {
+      const parsed = JSON.parse(match[0]);
+      const action = ["keep", "switch", "create"].includes(parsed.action)
+        ? parsed.action
+        : "keep";
+
+      return {
+        action,
+        targetBranch:
+          typeof parsed.targetBranch === "string" && parsed.targetBranch.trim()
+            ? parsed.targetBranch.trim()
+            : null,
+        topic: this.normalizeTopic(parsed.topic),
+        summary: this.normalizeSummary(parsed.summary, parsed.topic),
+        keywords: this.sanitizeKeywords(parsed.keywords),
+        confidence: this.normalizeConfidence(parsed.confidence),
+        reason:
+          typeof parsed.reason === "string" && parsed.reason.trim()
+            ? parsed.reason.trim()
+            : "router_decision",
+      };
+    } catch (error) {
+      return null;
+    }
+  }
+
+  buildFallbackDecision(content) {
+    const activeBranch = this.getActiveBranch();
+    const keywords = this.extractTopicKeywords(content);
+    const bestMatch = this.findClosestBranch(keywords);
+
+    if (
+      bestMatch &&
+      activeBranch &&
+      bestMatch.name !== activeBranch.name &&
+      bestMatch.score >= this.config.branchingRouter.switchConfidenceThreshold
+    ) {
+      return {
+        action: "switch",
+        targetBranch: bestMatch.name,
+        topic: bestMatch.topic,
+        summary: bestMatch.summary,
+        keywords,
+        confidence: bestMatch.score,
+        reason: "fallback_switch",
+      };
+    }
+
+    return {
+      action: "keep",
+      targetBranch: activeBranch?.name || null,
+      topic: activeBranch?.topic || this.buildFallbackTopic(content),
+      summary: activeBranch?.summary || this.normalizeSummary(content, content),
+      keywords,
+      confidence: 0.4,
+      reason: "fallback_keep",
+    };
+  }
+
+  async applyRouteDecision(decision, content, defaultMessages) {
+    const activeBranch = this.getActiveBranch();
+    const branchMessageCount = activeBranch?.messages.length || 0;
+    const switchThreshold =
+      this.config.branchingRouter.switchConfidenceThreshold;
+    const createThreshold =
+      this.config.branchingRouter.createConfidenceThreshold;
+
+    if (
+      decision.action === "switch" &&
+      decision.targetBranch &&
+      decision.targetBranch !== this.state.activeBranch &&
+      this.state.branches[decision.targetBranch] &&
+      decision.confidence >= switchThreshold
+    ) {
+      const previousBranch = this.state.activeBranch;
+      const branch = this.state.branches[decision.targetBranch];
+      this.state.activeBranch = branch.name;
+      branch.updatedAt = new Date().toISOString();
+      branch.lastActive = branch.updatedAt;
+      branch.returnCount = (branch.returnCount || 0) + 1;
+      this.updateBranchMetadata(branch, decision, content);
+      this.recordTopicTransition(
+        previousBranch,
+        branch.name,
+        decision.reason || "switch",
+        decision.confidence,
+      );
+      await this.save();
+
+      return {
+        action: "switch",
+        branch: branch.name,
+        topic: this.formatTopicLabel(branch.topic),
+        score: decision.confidence,
+      };
+    }
+
+    if (
+      decision.action === "create" &&
+      decision.confidence >= createThreshold &&
+      branchMessageCount >= this.config.branchingRouter.minMessagesBeforeCreate
+    ) {
+      const branch = await this.createBranchFromDecision({
+        decision,
         content,
         defaultMessages,
-        keywords,
-        broadTopics,
-        dialogAnalysis
+      });
+      this.recordTopicTransition(
+        activeBranch?.name || null,
+        branch.name,
+        decision.reason || "create",
+        decision.confidence,
       );
-
-      this.recordTopicTransition(branch.name, "new_topic", 1.0);
 
       return {
         action: "create",
@@ -181,7 +339,11 @@ export class ContextStrategyService {
       };
     }
 
-    // Если ничего не изменилось, остаемся в текущей ветке
+    if (activeBranch) {
+      this.updateBranchMetadata(activeBranch, decision, content);
+      await this.save();
+    }
+
     return {
       action: "keep",
       branch: this.state.activeBranch,
@@ -189,340 +351,42 @@ export class ContextStrategyService {
     };
   }
 
-  // НОВЫЕ МЕТОДЫ ДЛЯ АНАЛИЗА ВСЕГО ДИАЛОГА
-
-  addToConversationHistory(content) {
-    this.state.conversationHistory.push({
-      content: content.substring(0, 500), // Ограничиваем длину
-      timestamp: new Date().toISOString(),
-      branch: this.state.activeBranch,
-      keywords: this.extractTopicKeywords(content),
-      broadTopics: this.extractBroadTopic(content),
-    });
-
-    // Храним последние 20 сообщений для анализа
-    if (this.state.conversationHistory.length > 20) {
-      this.state.conversationHistory.shift();
-    }
-  }
-
-  analyzeFullDialogContext() {
-    if (this.state.conversationHistory.length === 0) {
-      return { mainTopics: [], topicFrequency: {}, recentTrend: null };
-    }
-
-    // Анализируем частоту тем во всем диалоге
-    const topicFrequency = new Map();
-    const branchFrequency = new Map();
-
-    for (const entry of this.state.conversationHistory) {
-      // Считаем широкие темы
-      for (const topic of entry.broadTopics) {
-        topicFrequency.set(topic, (topicFrequency.get(topic) || 0) + 1);
-      }
-
-      // Считаем ветки
-      if (entry.branch) {
-        branchFrequency.set(entry.branch, (branchFrequency.get(entry.branch) || 0) + 1);
-      }
-    }
-
-    // Определяем основные темы диалога
-    const mainTopics = Array.from(topicFrequency.entries())
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 3)
-      .map(([topic]) => topic);
-
-    // Определяем тренд последних сообщений
-    const recentEntries = this.state.conversationHistory.slice(-5);
-    const recentTopics = new Map();
-    for (const entry of recentEntries) {
-      for (const topic of entry.broadTopics) {
-        recentTopics.set(topic, (recentTopics.get(topic) || 0) + 1);
-      }
-    }
-
-    const recentTrend = recentTopics.size > 0
-      ? Array.from(recentTopics.entries()).sort((a, b) => b[1] - a[1])[0][0]
-      : null;
-
-    return {
-      mainTopics,
-      topicFrequency: Object.fromEntries(topicFrequency),
-      branchFrequency: Object.fromEntries(branchFrequency),
-      recentTrend,
-      totalMessages: this.state.conversationHistory.length,
-    };
-  }
-
-  detectTopicReturn(content, dialogAnalysis) {
-    const currentKeywords = this.extractTopicKeywords(content);
-    const currentBroadTopics = this.extractBroadTopic(content);
-
-    // Если текущая тема очень общая или пустая - не возвращаемся
-    if (currentBroadTopics.length === 0 && currentKeywords.length < 2) {
-      return null;
-    }
-
-    // Анализируем историю веток
-    const branchScores = new Map();
-
-    for (const [branchName, branch] of Object.entries(this.state.branches)) {
-      // Пропускаем текущую ветку
-      if (branchName === this.state.activeBranch) continue;
-
-      let score = 0;
-
-      // Проверяем схожесть с ключевыми словами ветки
-      const keywordSimilarity = this.similarity(currentKeywords, branch.keywords || []);
-      score += keywordSimilarity * 0.4;
-
-      // Проверяем схожесть с широкими темами ветки
-      const branchBroadTopics = branch.broadTopics || this.extractBroadTopic(branch.topic || branch.name);
-      const broadSimilarity = this.similarity(currentBroadTopics, branchBroadTopics);
-      score += broadSimilarity * 0.3;
-
-      // Учитываем, как давно использовалась ветка (свежие ветки имеют приоритет)
-      const lastActive = branch.lastActive || branch.updatedAt || branch.createdAt;
-      if (lastActive) {
-        const daysSinceActive = (Date.now() - new Date(lastActive).getTime()) / (1000 * 60 * 60 * 24);
-        const recencyBonus = Math.max(0, 0.3 * (1 - daysSinceActive / 7)); // Затухание за неделю
-        score += recencyBonus;
-      }
-
-      // Учитываем частоту использования ветки в истории
-      const usageCount = dialogAnalysis.branchFrequency[branchName] || 0;
-      const usageBonus = Math.min(0.2, usageCount * 0.05);
-      score += usageBonus;
-
-      branchScores.set(branchName, score);
-    }
-
-    // Находим лучшую кандидатуру
-    let bestMatch = null;
-    let bestScore = 0;
-
-    for (const [branchName, score] of branchScores) {
-      if (score > bestScore && score >= 0.5) { // Порог для возврата
-        bestScore = score;
-        bestMatch = branchName;
-      }
-    }
-
-    if (bestMatch) {
-      return {
-        branchName: bestMatch,
-        confidence: bestScore,
-        reason: "topic_return_detected"
-      };
-    }
-
-    return null;
-  }
-
-  isTopicStableGlobally() {
-    if (this.state.conversationHistory.length < 3) return true;
-
-    // Анализируем последние 5 сообщений
-    const recentMessages = this.state.conversationHistory.slice(-5);
-    const topics = [];
-
-    for (const msg of recentMessages) {
-      if (msg.broadTopics && msg.broadTopics.length > 0) {
-        topics.push(msg.broadTopics[0]); // Берем основную тему
-      }
-    }
-
-    if (topics.length < 2) return true;
-
-    // Проверяем, сколько уникальных тем в последних сообщениях
-    const uniqueTopics = new Set(topics);
-
-    // Если тема меняется каждое сообщение - она нестабильна
-    return uniqueTopics.size <= 2;
-  }
-
-  shouldCreateBranchGlobal(keywords, broadTopics) {
-    // Минимальные требования для новой ветки
-    if (keywords.length < 3 && broadTopics.length === 0) return false;
-
-    // Проверяем, не является ли это просто уточнением текущей ветки
-    const currentBranch = this.getActiveBranch();
-    if (currentBranch) {
-      const similarityToCurrent = this.similarity(
-        keywords,
-        currentBranch.keywords || []
-      );
-
-      // Если похоже на текущую ветку больше чем на 30% - не создаем новую
-      if (similarityToCurrent >= 0.3) return false;
-    }
-
-    // Анализируем историю - если тема уже была, не создаем новую ветку
-    for (const [branchName, branch] of Object.entries(this.state.branches)) {
-      const branchBroadTopics = branch.broadTopics || this.extractBroadTopic(branch.topic);
-      const topicOverlap = this.similarity(broadTopics, branchBroadTopics);
-
-      if (topicOverlap >= 0.6) {
-        return false; // Тема уже существует
-      }
-    }
-
-    // Проверяем, не является ли это временным отвлечением
-    if (this.isTemporaryTopic(keywords, broadTopics)) {
-      return false;
-    }
-
-    return true;
-  }
-
-  isTemporaryTopic(keywords, broadTopics) {
-    // Временные темы (например, неработающий кондиционер) имеют признаки:
-    // 1. Мало ключевых слов
-    // 2. Нет широких категорий
-    // 3. Не связаны с основными темами диалога
-
-    if (keywords.length < 2 && broadTopics.length === 0) return true;
-
-    // Проверяем связь с основными темами диалога
-    const mainTopics = this.getMainDialogTopics();
-
-    if (mainTopics.length > 0 && broadTopics.length > 0) {
-      const isRelated = broadTopics.some(topic =>
-        mainTopics.some(main => this.similarity([topic], [main]) > 0.3)
-      );
-
-      // Если тема не связана с основными - возможно временная
-      if (!isRelated) return true;
-    }
-
-    return false;
-  }
-
-  getMainDialogTopics() {
-    const topicFrequency = new Map();
-
-    for (const entry of this.state.conversationHistory) {
-      for (const topic of entry.broadTopics) {
-        topicFrequency.set(topic, (topicFrequency.get(topic) || 0) + 1);
-      }
-    }
-
-    return Array.from(topicFrequency.entries())
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 2)
-      .map(([topic]) => topic);
-  }
-
-  wasTemporaryDistraction(branchName) {
-    // Проверяем, не было ли переключение на эту ветку временным отвлечением
-    const transitions = this.state.topicTransitions.filter(
-      t => t.toBranch === branchName
-    );
-
-    if (transitions.length === 0) return false;
-
-    const lastTransition = transitions[transitions.length - 1];
-
-    // Если переключение было недавно и быстро вернулись - считаем отвлечением
-    if (lastTransition) {
-      const timeSinceTransition = Date.now() - new Date(lastTransition.timestamp).getTime();
-      const returnToPrevious = this.state.topicTransitions.some(
-        t => t.fromBranch === branchName &&
-             t.timestamp > lastTransition.timestamp &&
-             (Date.now() - new Date(t.timestamp).getTime()) < 5 * 60 * 1000 // 5 минут
-      );
-
-      return timeSinceTransition < 10 * 60 * 1000 && returnToPrevious; // 10 минут
-    }
-
-    return false;
-  }
-
-  findBestBranchGlobal(keywords, broadTopics) {
-    let best = null;
-
-    for (const branch of Object.values(this.state.branches)) {
-      let score = 0;
-
-      // Сравнение по ключевым словам
-      const keywordScore = this.similarity(keywords, branch.keywords || []);
-      score += keywordScore * 0.5;
-
-      // Сравнение по широким темам
-      const branchBroadTopics = branch.broadTopics || this.extractBroadTopic(branch.topic || branch.name);
-      const broadScore = this.similarity(broadTopics, branchBroadTopics);
-      score += broadScore * 0.3;
-
-      // Бонус за недавнюю активность
-      if (branch.lastActive) {
-        const hoursSinceActive = (Date.now() - new Date(branch.lastActive).getTime()) / (1000 * 60 * 60);
-        if (hoursSinceActive < 1) {
-          score += 0.2; // Бонус за активность в последний час
-        }
-      }
-
-      if (!best || score > best.score) {
-        best = {
-          branch,
-          score,
-        };
-      }
-    }
-
-    return best;
-  }
-
-  recordTopicTransition(toBranch, reason, confidence) {
-    this.state.topicTransitions.push({
-      fromBranch: this.state.activeBranch,
-      toBranch: toBranch,
-      reason: reason,
-      confidence: confidence,
-      timestamp: new Date().toISOString(),
-    });
-
-    // Храним последние 50 переходов
-    if (this.state.topicTransitions.length > 50) {
-      this.state.topicTransitions.shift();
-    }
-  }
-
-  async createAutoBranchWithContext(content, fallbackMessages, keywords, broadTopics, dialogAnalysis) {
+  async createBranchFromDecision({ decision, content, defaultMessages }) {
     const parent = this.state.activeBranch;
     const parentBranch = this.getActiveBranch();
     const sourceMessages = parentBranch
       ? parentBranch.messages
-      : fallbackMessages;
-
-    // Генерируем более осмысленное имя для ветки
-    let topic = this.makeTopic(keywords);
-    if (broadTopics.length > 0) {
-      topic = `${broadTopics[0]}-${topic}`;
-    }
-
+      : defaultMessages;
+    const topic = this.normalizeTopic(
+      decision.topic || this.buildFallbackTopic(content),
+    );
+    const summary = this.normalizeSummary(decision.summary, content);
+    const keywords = this.mergeKeywords(
+      this.sanitizeKeywords(decision.keywords),
+      this.extractTopicKeywords(content),
+    );
     const branchName = this.nextAutoBranchName(topic);
+    const now = new Date().toISOString();
 
     this.state.branches[branchName] = {
       name: branchName,
       parent,
       children: [],
       topic,
+      summary,
       keywords,
-      broadTopics: broadTopics.length > 0 ? broadTopics : null,
-      isParent: broadTopics.length > 1 || (broadTopics.length > 0 && keywords.length < 3),
-      trustScore: 0,
-      returnCount: 0,
-      lastActive: new Date().toISOString(),
       systemPrompt: this.createBranchSystemPrompt({
         topic,
+        summary,
         keywords,
         trigger: content,
       }),
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
+      createdAt: now,
+      updatedAt: now,
+      lastActive: now,
       messages: [...sourceMessages],
       trigger: content,
+      returnCount: 0,
     };
 
     if (parent && this.state.branches[parent]) {
@@ -539,7 +403,90 @@ export class ContextStrategyService {
     return this.state.branches[branchName];
   }
 
-  // ВСПОМОГАТЕЛЬНЫЕ МЕТОДЫ (оставляем без изменений)
+  updateBranchMetadata(branch, decision, content) {
+    const now = new Date().toISOString();
+    const nextKeywords = this.mergeKeywords(
+      branch.keywords || [],
+      decision.keywords?.length
+        ? decision.keywords
+        : this.extractTopicKeywords(content),
+    );
+
+    branch.keywords = nextKeywords;
+    branch.topic = this.normalizeTopic(
+      decision.topic || branch.topic || content,
+    );
+    branch.summary = this.normalizeSummary(
+      decision.summary || branch.summary || content,
+      branch.topic,
+    );
+    branch.systemPrompt = this.createBranchSystemPrompt({
+      topic: branch.topic,
+      summary: branch.summary,
+      keywords: branch.keywords,
+      trigger: branch.trigger || content,
+    });
+    branch.updatedAt = now;
+    branch.lastActive = now;
+  }
+
+  recordTopicTransition(fromBranch, toBranch, reason, confidence) {
+    this.state.topicTransitions.push({
+      fromBranch: fromBranch || null,
+      toBranch: toBranch || null,
+      reason,
+      confidence,
+      timestamp: new Date().toISOString(),
+    });
+
+    if (this.state.topicTransitions.length > 50) {
+      this.state.topicTransitions.shift();
+    }
+  }
+
+  getBranchesForRouting() {
+    return Object.values(this.state.branches)
+      .sort((left, right) => {
+        return (
+          new Date(right.lastActive).getTime() -
+          new Date(left.lastActive).getTime()
+        );
+      })
+      .slice(0, this.config.branchingRouter.candidateBranches)
+      .map((branch) => {
+        return {
+          name: branch.name,
+          topic: branch.topic,
+          summary: branch.summary,
+          keywords: branch.keywords || [],
+          lastMessages: this.serializeMessages(
+            branch.messages,
+            this.config.branchingRouter.branchPreviewMessages,
+          ),
+          lastActive: branch.lastActive,
+          active: branch.name === this.state.activeBranch,
+        };
+      });
+  }
+
+  serializeMessages(messages, limit) {
+    return messages.slice(-limit).map((message) => {
+      return {
+        role: message.role,
+        content: this.truncate(message.content, 220),
+      };
+    });
+  }
+
+  truncate(text, maxLength) {
+    const value = String(text || "").trim();
+
+    if (value.length <= maxLength) {
+      return value;
+    }
+
+    return `${value.slice(0, maxLength - 1)}...`;
+  }
 
   getStrategy() {
     return this.state.strategy;
@@ -614,7 +561,29 @@ export class ContextStrategyService {
 
     branch.messages.push({ role, content });
     branch.updatedAt = new Date().toISOString();
+    branch.lastActive = branch.updatedAt;
+    this.addToConversationHistory({
+      role,
+      content,
+      branch: branch.name,
+    });
     await this.save();
+  }
+
+  addToConversationHistory(entry) {
+    this.state.conversationHistory.push({
+      role: entry.role,
+      branch: entry.branch || null,
+      content: this.truncate(entry.content, 500),
+      timestamp: new Date().toISOString(),
+    });
+
+    if (
+      this.state.conversationHistory.length >
+      this.config.branchingRouter.historyLimit
+    ) {
+      this.state.conversationHistory.shift();
+    }
   }
 
   async updateFactsFromUser(content) {
@@ -668,6 +637,7 @@ export class ContextStrategyService {
         name: branch.name,
         parent: branch.parent || null,
         topic: branch.topic || branch.name,
+        summary: branch.summary || "",
         hasSystemPrompt: Boolean(branch.systemPrompt),
         children: branch.children?.length || 0,
         messages: branch.messages.length,
@@ -715,6 +685,7 @@ export class ContextStrategyService {
     if (!branch.systemPrompt) {
       branch.systemPrompt = this.createBranchSystemPrompt({
         topic: branch.topic || branch.name,
+        summary: branch.summary || "",
         keywords: branch.keywords || [],
         trigger: branch.trigger || "",
       });
@@ -735,7 +706,6 @@ export class ContextStrategyService {
   getStats(defaultMessages) {
     const activeMessages = this.getActiveMessages(defaultMessages);
     const contextMessages = this.getContextMessages(activeMessages);
-    const dialogAnalysis = this.analyzeFullDialogContext();
 
     return {
       strategy: this.state.strategy,
@@ -748,34 +718,17 @@ export class ContextStrategyService {
       autoBranching: this.state.autoBranching,
       sourceMessages: activeMessages.length,
       contextMessages: contextMessages.length,
-      bufferSize: this.messageBuffer?.length || 0,
-      autoBranchSimilarity: this.config.autoBranchSimilarity,
+      autoBranchSimilarity:
+        this.config.branchingRouter.switchConfidenceThreshold,
       conversationLength: this.state.conversationHistory.length,
-      mainTopics: dialogAnalysis.mainTopics,
-      recentTrend: dialogAnalysis.recentTrend,
+      recentTransitions: this.state.topicTransitions.slice(-5),
     };
   }
 
   async reset() {
-    this.state = {
-      strategy: this.config.defaultStrategy,
-      facts: {},
-      activeBranch: null,
-      autoBranching: false,
-      branchCounter: 0,
-      branches: {},
-      conversationHistory: [],
-      topicTransitions: [],
-    };
-    this.messageBuffer = [];
+    this.state = this.createDefaultState();
     await this.save();
   }
-
-  // ОСТАЛЬНЫЕ МЕТОДЫ (extractFacts, extractTopicKeywords, similarity, mergeKeywords,
-  // makeTopic, createBranchSystemPrompt, formatTopicLabel, nextAutoBranchName,
-  // normalizeBranchName, ensureActiveAutoBranch, extractBroadTopic,
-  // findParentBranch, refineBranchContext, isTopicStable, shouldCreateBranch)
-  // ОСТАЮТСЯ ТАКИМИ ЖЕ, КАК В ПРЕДЫДУЩЕЙ ВЕРСИИ
 
   extractFacts(content) {
     const text = String(content).trim();
@@ -849,40 +802,61 @@ export class ContextStrategyService {
 
   extractTopicKeywords(content) {
     const stopWords = new Set([
-      "это", "как", "что", "для", "или", "про", "при", "без",
-      "надо", "нужно", "хочу", "давай", "сделай", "расскажи",
-      "поясни", "пожалуйста", "можно", "будет", "еще", "вот",
-      "нужно", "необходимо", "требуется", "следует", "должен",
-      "будет", "является", "находится", "имеет", "обеспечить",
-      "реализовать", "настроить", "развернуть", "использовать",
-      "применить", "сделать", "выполнить", "провести", "организовать"
+      "это",
+      "как",
+      "что",
+      "для",
+      "или",
+      "про",
+      "при",
+      "без",
+      "надо",
+      "нужно",
+      "хочу",
+      "давай",
+      "сделай",
+      "расскажи",
+      "поясни",
+      "пожалуйста",
+      "можно",
+      "будет",
+      "еще",
+      "вот",
+      "необходимо",
+      "требуется",
+      "следует",
+      "должен",
+      "является",
+      "находится",
+      "имеет",
+      "обеспечить",
+      "реализовать",
+      "настроить",
+      "развернуть",
+      "использовать",
+      "применить",
+      "сделать",
+      "выполнить",
+      "провести",
+      "организовать",
     ]);
 
-    let text = String(content).toLowerCase();
-
-    text = text.replace(/\b(необходимо|требуется|должен|следует|нужно)\s+/g, '');
-    text = text.replace(/\b(обеспечить|реализовать|настроить|развернуть|использовать)\s+/g, '');
-    text = text.replace(/\b(пожалуйста|будьте добры|можно|давайте)\s+/g, '');
-
-    const words = text.match(/[\p{L}\p{N}_-]{5,}/gu) || [];
-
+    const words =
+      String(content)
+        .toLowerCase()
+        .match(/[\p{L}\p{N}_-]{4,}/gu) || [];
     const weightedWords = new Map();
 
     for (const word of words) {
-      if (stopWords.has(word)) continue;
-
-      let weight = 1;
-      if (word.match(/(prometheus|grafana|мониторинг|метрика|alert|nginx|docker|k8s|kubernetes)/i)) {
-        weight = 3;
-      } else if (word.match(/(мониторинг|развертывание|настройка|конфигурация)/i)) {
-        weight = 2;
+      if (stopWords.has(word)) {
+        continue;
       }
 
-      weightedWords.set(word, (weightedWords.get(word) || 0) + weight);
+      weightedWords.set(word, (weightedWords.get(word) || 0) + 1);
     }
 
     return [...weightedWords.entries()]
-      .sort((a, b) => b[1] - a[1])
+      .sort((left, right) => right[1] - left[1])
       .slice(0, 8)
       .map(([word]) => word);
   }
@@ -903,11 +877,7 @@ export class ContextStrategyService {
     return [...new Set([...oldKeywords, ...newKeywords])].slice(0, 16);
   }
 
-  makeTopic(keywords) {
-    return keywords.slice(0, 2).join("-");
-  }
-
-  createBranchSystemPrompt({ topic, keywords, trigger }) {
+  createBranchSystemPrompt({ topic, summary, keywords, trigger }) {
     const topicLabel = this.formatTopicLabel(topic) || "general";
     const keywordLine =
       keywords.length > 0 ? keywords.slice(0, 8).join(", ") : topicLabel;
@@ -915,6 +885,7 @@ export class ContextStrategyService {
 
     return [
       `Текущая тема диалога: ${topicLabel}.`,
+      `Краткое описание ветки: ${summary || topicLabel}.`,
       `Ключевые слова темы: ${keywordLine}.`,
       "Отвечай с учетом контекста этой тематической ветки.",
       "Не смешивай детали из других веток, если пользователь явно не связывает темы.",
@@ -951,118 +922,83 @@ export class ContextStrategyService {
     return String(name).trim().replace(/\s+/g, "-");
   }
 
-  async ensureActiveAutoBranch(defaultMessages, topic, keywords) {
-    if (this.getActiveBranch()) {
-      return;
+  normalizeTopic(topic) {
+    const value = String(topic || "").trim();
+
+    if (!value) {
+      return "Общая тема";
     }
 
-    const branchName = this.nextAutoBranchName(topic);
-    this.state.branches[branchName] = {
-      name: branchName,
-      parent: null,
-      children: [],
-      topic,
-      keywords,
-      systemPrompt: this.createBranchSystemPrompt({
-        topic,
-        keywords,
-        trigger: "",
-      }),
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-      messages: [...defaultMessages],
-    };
-    this.state.activeBranch = branchName;
-    await this.save();
+    return value.replace(/\s+/g, " ").slice(0, 80);
   }
 
-  extractBroadTopic(content) {
-    const text = String(content).toLowerCase();
-    const broadTopics = [];
+  normalizeSummary(summary, fallback) {
+    const value = String(summary || "").trim();
 
-    const broadPatterns = {
-      monitoring: /мониторинг|monitoring|prometheus|grafana|alert/i,
-      deployment: /развертывани|депло|deploy|установк|install/i,
-      configuration: /настройк|конфигурац|config|parameter/i,
-      security: /безопасн|security|auth|authentication/i,
-      database: /база данных|database|postgres|mysql|redis/i,
-      networking: /сеть|network|nginx|traefik|load balancer/i,
-      performance: /производител|performance|optimization/i,
-      logging: /логировани|log|logging|elastic/i,
-      maintenance: /обслуживан|maintenance|repair|fix/i,
-      climate: /кондиционер|climate|ac|cooling|temperature/i,
-    };
-
-    for (const [topic, pattern] of Object.entries(broadPatterns)) {
-      if (pattern.test(text)) {
-        broadTopics.push(topic);
-      }
+    if (value) {
+      return value.replace(/\s+/g, " ").slice(0, 280);
     }
 
-    return broadTopics;
+    return this.truncate(fallback, 180);
   }
 
-  findParentBranch(broadTopics) {
-    if (!broadTopics || broadTopics.length === 0) return null;
+  normalizeConfidence(value) {
+    const numeric = Number(value);
 
+    if (!Number.isFinite(numeric)) {
+      return 0;
+    }
+
+    return Math.max(0, Math.min(1, numeric));
+  }
+
+  sanitizeKeywords(keywords) {
+    if (!Array.isArray(keywords)) {
+      return [];
+    }
+
+    return keywords
+      .map((keyword) =>
+        String(keyword || "")
+          .trim()
+          .toLowerCase(),
+      )
+      .filter(Boolean)
+      .slice(0, 10);
+  }
+
+  buildFallbackTopic(content) {
+    const keywords = this.extractTopicKeywords(content).slice(0, 3);
+
+    if (keywords.length === 0) {
+      return "Общая тема";
+    }
+
+    return keywords.join(" ");
+  }
+
+  findClosestBranch(keywords) {
     let best = null;
 
     for (const branch of Object.values(this.state.branches)) {
-      if (branch.isParent || (branch.parent === null && branch.children?.length > 0)) {
-        const branchTopics = branch.broadTopics || this.extractBroadTopic(branch.topic || branch.name);
-        const score = this.similarity(broadTopics, branchTopics);
+      const score = Math.max(
+        this.similarity(keywords, branch.keywords || []),
+        this.similarity(
+          keywords,
+          this.extractTopicKeywords(branch.topic || ""),
+        ),
+      );
 
-        if ((!best || score > best.score) && score >= 0.5) {
-          best = {
-            branch,
-            score,
-          };
-        }
+      if (!best || score > best.score) {
+        best = {
+          name: branch.name,
+          topic: branch.topic,
+          summary: branch.summary,
+          score,
+        };
       }
     }
 
     return best;
-  }
-
-  async refineBranchContext(branch, keywords) {
-    if (!branch || !keywords || keywords.length === 0) return;
-
-    branch.keywords = this.mergeKeywords(branch.keywords || [], keywords);
-    branch.broadTopics = branch.broadTopics || [];
-
-    const currentTopics = this.extractBroadTopic(branch.topic || branch.name);
-    for (const topic of currentTopics) {
-      if (!branch.broadTopics.includes(topic)) {
-        branch.broadTopics.push(topic);
-      }
-    }
-
-    branch.updatedAt = new Date().toISOString();
-    await this.save();
-  }
-
-  isTopicStable() {
-    if (!this.messageBuffer || this.messageBuffer.length < 2) return false;
-
-    const lastKeywords = this.messageBuffer[this.messageBuffer.length - 1].keywords;
-    const prevKeywords = this.messageBuffer[this.messageBuffer.length - 2].keywords;
-
-    const similarity = this.similarity(lastKeywords, prevKeywords);
-    return similarity >= 0.3;
-  }
-
-  shouldCreateBranch(currentKeywords) {
-    if (!this.messageBuffer || this.messageBuffer.length < 3) return false;
-    if (currentKeywords.length < 3) return false;
-
-    const currentBranch = this.getActiveBranch();
-    if (!currentBranch) return true;
-
-    const avgSimilarity = this.messageBuffer.reduce((sum, msg) => {
-      return sum + this.similarity(msg.keywords, currentBranch.keywords || []);
-    }, 0) / this.messageBuffer.length;
-
-    const threshold = this.config.autoBranchSimilarity * 0.8;
-    return avgSimilarity < threshold;
   }
 }

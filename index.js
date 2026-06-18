@@ -500,6 +500,7 @@ async function main() {
   const contextStrategy = new ContextStrategyService({
     statePath: contextStrategyPath,
     config: agentConfig.contextStrategies,
+    llm,
   });
   await contextStrategy.load();
 
