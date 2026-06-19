@@ -1,11 +1,51 @@
 export const agentConfig = {
   name: "Учебный агент",
   version: "1.0",
-  model: "gpt-5.4-mini",
+  model: "deepseek-v4-flash",
   promptFile: "config/system-prompt.md",
+  activeAgentFile: "data/active-agent.json",
+  memoryPromptFile: "config/memory-system-prompt.md",
   historyFile: "data/history.json",
   usageFile: "data/usage.json",
-  contextLimitTokens: 128_000,
+  requestLogFile: "data/request-log.json",
+  memoryFile: "data/memory.json",
+  tokenizerFile: "deepseek_v3_tokenizer/tokenizer.json",
+  storage: {
+    format: "json",
+    pretty: true,
+  },
+  requestLog: {
+    maxPreviewChars: 1500,
+  },
+  contextLimitTokens: 1_000_000,
+  maxOutputTokens: 384_000,
+  deepseek: {
+    stream: false,
+    reasoningEffort: "high",
+    temperature: 0.2,
+    topP: 1,
+    topK: 40,
+    thinking: {
+      type: "enabled",
+    },
+  },
+  agents: [
+    {
+      id: "sysadmin",
+      name: "SysAdmin",
+      promptFile: "config/system-prompt.md",
+    },
+    {
+      id: "developer",
+      name: "Developer",
+      promptFile: "config/developer-system-prompt.md",
+    },
+    {
+      id: "architect",
+      name: "Architect",
+      promptFile: "config/architect-system-prompt.md",
+    },
+  ],
   files: {
     maxFiles: 50,
     maxFileBytes: 2_000_000,
@@ -22,21 +62,26 @@ export const agentConfig = {
     ],
   },
   pricing: {
-    // ProxyAPI pricing, RUB per 1M tokens: https://proxyapi.ru/pricing
-    "gpt-5.4-mini": {
-      inputRubPerMillion: 230,
-      outputRubPerMillion: 1370,
-      cachedInputRubPerMillion: 23,
+    // DeepSeek pricing, USD per 1M tokens: https://api-docs.deepseek.com/quick_start/pricing
+    "deepseek-v4-flash": {
+      inputUsdPerMillion: 0.14,
+      outputUsdPerMillion: 0.28,
+      cachedInputUsdPerMillion: 0.0028,
     },
-    "gpt-5.4-nano": {
-      inputRubPerMillion: 61,
-      outputRubPerMillion: 380,
-      cachedInputRubPerMillion: 6,
+    "deepseek-v4-pro": {
+      inputUsdPerMillion: 0.435,
+      outputUsdPerMillion: 0.87,
+      cachedInputUsdPerMillion: 0.003625,
     },
-    "gpt-5.4": {
-      inputRubPerMillion: 760,
-      outputRubPerMillion: 4550,
-      cachedInputRubPerMillion: 76,
+    "deepseek-chat": {
+      inputUsdPerMillion: 0.14,
+      outputUsdPerMillion: 0.28,
+      cachedInputUsdPerMillion: 0.0028,
+    },
+    "deepseek-reasoner": {
+      inputUsdPerMillion: 0.14,
+      outputUsdPerMillion: 0.28,
+      cachedInputUsdPerMillion: 0.0028,
     },
   },
 };

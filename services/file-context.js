@@ -52,6 +52,10 @@ export class FileContextService {
     this.files = [];
   }
 
+  hasContext() {
+    return this.hasFiles();
+  }
+
   hasFiles() {
     return this.files.length > 0;
   }

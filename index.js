@@ -6,274 +6,39 @@ import { stdin as input, stdout as output } from "node:process";
 import { resolve } from "node:path";
 import { AssistantAgent } from "./agents/assistant-agent.js";
 import { agentConfig } from "./config/agent-config.js";
+import { AgentRegistry } from "./services/agent-registry.js";
+import { CommandRouter } from "./services/command-router.js";
+import { ContextAssembler } from "./services/context-assembler.js";
+import { DeepSeekTokenizer } from "./services/deepseek-tokenizer.js";
 import { FileContextService } from "./services/file-context.js";
 import { HistoryService } from "./services/history.js";
 import { LlmService } from "./services/llm.js";
-import { extractRole, loadSystemPrompt } from "./services/prompt-loader.js";
+import { MemoryService } from "./services/memory.js";
+import {
+  buildPrompt,
+  clearConsole,
+  printAgentAnswer,
+  printAnswerUsage,
+  printWelcome,
+} from "./services/cli-renderer.js";
+import { loadSystemPrompt } from "./services/prompt-loader.js";
+import { RequestLogger } from "./services/request-logger.js";
 import { TokenAccountingService } from "./services/token-accounting.js";
 
 dotenv.config({ quiet: true });
 
 const startedAt = new Date();
-const promptPath = resolve(agentConfig.promptFile);
+const memoryPromptPath = resolve(agentConfig.memoryPromptFile);
 const historyPath = resolve(agentConfig.historyFile);
 const usagePath = resolve(agentConfig.usageFile);
-
-function formatDate(date) {
-  const pad = (value) => String(value).padStart(2, "0");
-
-  return [
-    date.getFullYear(),
-    "-",
-    pad(date.getMonth() + 1),
-    "-",
-    pad(date.getDate()),
-    " ",
-    pad(date.getHours()),
-    ":",
-    pad(date.getMinutes()),
-  ].join("");
-}
-
-function printHelp() {
-  console.log("");
-  console.log("/help      Справка");
-  console.log("/info      Информация об агенте");
-  console.log("/history   История диалога");
-  console.log("/stats     Статистика");
-  console.log("/usage     Токены и стоимость");
-  console.log("/clear-usage Очистить статистику токенов");
-  console.log("/attach-file <path> Подключить файл");
-  console.log("/attach-folder <path> Подключить папку");
-  console.log("/files     Подключенные файлы");
-  console.log("/clear-files Очистить файловый контекст");
-  console.log("/clear     Очистить историю");
-  console.log("/exit      Выход");
-  console.log("");
-}
-
-function formatRub(value) {
-  return `${value.toFixed(6)} ₽`;
-}
-
-function buildStatusLine(tokenAccounting) {
-  const summary = tokenAccounting.getSummary();
-  return [
-    `Диалог: ${summary.totalTokens} tokens`,
-    `запросы: ${summary.currentRequestTokens} tokens`,
-    `стоимость: ${formatRub(summary.totalCostRub)}`,
-  ].join(" | ");
-}
-
-function buildPrompt(tokenAccounting) {
-  return `[${buildStatusLine(tokenAccounting)}]\n> `;
-}
-
-function printInfo({ config, role, history, tokenAccounting, fileContext }) {
-  const pricing = tokenAccounting.getPricingFor(config.model);
-  const fileStats = fileContext.getStats();
-
-  console.log("");
-  console.log("=== Agent Info ===");
-  console.log(`Name: ${config.name}`);
-  console.log(`Version: ${config.version}`);
-  console.log(`Model: ${config.model}`);
-  console.log(`Context limit: ${config.contextLimitTokens} tokens`);
-  console.log("Prompt file:");
-  console.log(config.promptFile);
-  console.log("Role:");
-  console.log(role);
-  console.log(`History messages: ${history.getMessages().length}`);
-  console.log(`Attached files: ${fileStats.files}`);
-  console.log(`Attached file tokens estimate: ${fileStats.estimatedTokens}`);
-  console.log("Pricing:");
-  if (pricing) {
-    console.log(`Input: ${pricing.inputRubPerMillion} ₽ / 1M tokens`);
-    console.log(`Output: ${pricing.outputRubPerMillion} ₽ / 1M tokens`);
-    console.log(
-      `Cached input: ${pricing.cachedInputRubPerMillion} ₽ / 1M tokens`,
-    );
-  } else {
-    console.log("Нет цены для текущей модели в локальной таблице.");
-  }
-  console.log("");
-}
-
-function printHistory(history) {
-  const messages = history.getMessages();
-
-  if (messages.length === 0) {
-    console.log("История пуста.");
-    return;
-  }
-
-  console.log("");
-  for (const message of messages) {
-    console.log(`[${message.role.toUpperCase()}]`);
-    console.log(message.content);
-  }
-  console.log("");
-}
-
-function printStats(history, tokenAccounting) {
-  const stats = history.getStats();
-  const usage = tokenAccounting.getSummary();
-
-  console.log("");
-  console.log("=== Statistics ===");
-  console.log(`Всего сообщений: ${stats.total}`);
-  console.log(`Пользователь: ${stats.user}`);
-  console.log(`Агент: ${stats.assistant}`);
-  console.log(`LLM запросов: ${usage.requests}`);
-  console.log(`Токенов всего: ${usage.totalTokens}`);
-  console.log(`Стоимость всего: ${formatRub(usage.totalCostRub)}`);
-  console.log("Начало сессии:");
-  console.log(formatDate(startedAt));
-  console.log("");
-}
-
-function printFiles(fileContext) {
-  const files = fileContext.getFiles();
-  const stats = fileContext.getStats();
-
-  if (files.length === 0) {
-    console.log("Файлы не подключены.");
-    return;
-  }
-
-  console.log("");
-  console.log("=== Attached Files ===");
-  for (const file of files) {
-    console.log(
-      `${file.relativePath} | ${file.bytes} bytes | ~${file.estimatedTokens} tokens`,
-    );
-  }
-  console.log("");
-  console.log(`Всего файлов: ${stats.files}`);
-  console.log(`Всего bytes: ${stats.bytes}`);
-  console.log(`Оценка токенов: ${stats.estimatedTokens}`);
-  console.log("");
-}
-
-function printUsage({ tokenAccounting, systemPrompt, history, fileContext }) {
-  const summary = tokenAccounting.getSummary();
-  const records = tokenAccounting.getRecords();
-  const last = tokenAccounting.getLastRecord();
-  const historyMessages = history.getMessages();
-  const fileContextMessage = fileContext.getContextMessage();
-  const currentContext = tokenAccounting.inspectRequest({
-    prompt: "",
-    systemPrompt,
-    historyMessages,
-    fileContextMessage,
-    messages: [
-      {
-        role: "system",
-        content: systemPrompt,
-      },
-      ...(fileContextMessage ? [fileContextMessage] : []),
-      ...historyMessages,
-    ],
-  });
-
-  console.log("");
-  console.log("=== Token Usage ===");
-  console.log(`Запросов всего: ${summary.requests}`);
-  console.log(`Успешных: ${summary.successfulRequests}`);
-  console.log(`С ошибкой: ${summary.failedRequests}`);
-  console.log(`Input tokens: ${summary.inputTokens}`);
-  console.log(`Output tokens: ${summary.outputTokens}`);
-  console.log(`Cached input tokens: ${summary.cachedInputTokens}`);
-  console.log(`User request tokens: ${summary.currentRequestTokens}`);
-  console.log(`Total tokens: ${summary.totalTokens}`);
-  console.log(`User request cost: ${formatRub(summary.currentRequestCostRub)}`);
-  console.log(`Total cost: ${formatRub(summary.totalCostRub)}`);
-  console.log("");
-  console.log("=== Current Context Estimate ===");
-  console.log(`History messages: ${historyMessages.length}`);
-  console.log(`System prompt tokens: ${currentContext.systemPromptTokens}`);
-  console.log(`File context tokens: ${currentContext.fileContextTokens}`);
-  console.log(`History tokens: ${currentContext.historyTokens}`);
-  console.log(`Context estimate: ${currentContext.estimatedInputTokens}`);
-  console.log(`Context limit: ${currentContext.contextLimitTokens}`);
-  console.log(
-    `Tokens before limit: ${currentContext.estimatedTokensBeforeOverflow}`,
-  );
-
-  if (!last) {
-    console.log("Деталей пока нет: задайте агенту первый вопрос.");
-    console.log("");
-    return;
-  }
-
-  console.log("");
-  console.log("=== Last Request ===");
-  console.log(`Status: ${last.status}`);
-  console.log(`Model: ${last.model}`);
-  console.log(`Prompt: ${last.promptPreview}`);
-  console.log(
-    `Usage source: ${last.usage?.source || "preflight estimate only"}`,
-  );
-  console.log(
-    `Current request tokens: ${last.usage?.currentRequestTokens || 0}`,
-  );
-  console.log(
-    `Current request cost: ${formatRub(last.cost?.currentRequestRub || 0)}`,
-  );
-  console.log(`File context tokens: ${last.usage?.fileContextTokens || 0}`);
-  console.log(`History tokens: ${last.usage?.historyTokens || 0}`);
-  console.log(`System prompt tokens: ${last.usage?.systemPromptTokens || 0}`);
-  console.log(`Input tokens: ${last.usage?.inputTokens || 0}`);
-  console.log(`Output tokens: ${last.usage?.outputTokens || 0}`);
-  console.log(`Total tokens: ${last.usage?.totalTokens || 0}`);
-  console.log(`Cost: ${formatRub(last.cost?.totalRub || 0)}`);
-
-  if (last.preflight?.isLikelyOverflow) {
-    console.log("Overflow: предварительная оценка выше лимита контекста.");
-  }
-
-  if (last.error) {
-    console.log(`Error: ${last.error.message}`);
-  }
-
-  console.log("");
-  console.log("=== Recent Requests ===");
-  for (const record of records.slice(-5)) {
-    console.log(
-      `${record.timestamp} | ${record.status} | ${record.usage?.totalTokens || 0} tokens | ${formatRub(record.cost?.totalRub || 0)} | ${record.promptPreview}`,
-    );
-  }
-  console.log("");
-}
-
-function printAnswerUsage(preflight, lastRecord) {
-  if (preflight.isLikelyOverflow) {
-    console.log(
-      `Предупреждение: оценка контекста ${preflight.estimatedInputTokens} токенов выше лимита ${preflight.contextLimitTokens}. API может вернуть ошибку переполнения.`,
-    );
-  }
-
-  if (!lastRecord) {
-    return;
-  }
-
-  const userRequestTokens =
-    lastRecord.usage?.currentRequestTokens || preflight.currentRequestTokens;
-  const userRequestCost = lastRecord.cost?.currentRequestRub || 0;
-
-  console.log(
-    `Запрос пользователя: ${userRequestTokens} tokens. Стоимость input-части: ${formatRub(userRequestCost)}.`,
-  );
-  console.log(
-    `LLM запрос: input ${lastRecord.usage?.inputTokens || 0}, output ${lastRecord.usage?.outputTokens || 0}, total ${lastRecord.usage?.totalTokens || 0}. Стоимость запроса: ${formatRub(lastRecord.cost?.totalRub || 0)}.`,
-  );
-}
+const requestLogPath = resolve(agentConfig.requestLogFile);
+const memoryPath = resolve(agentConfig.memoryFile);
 
 async function main() {
-  const systemPrompt = await loadSystemPrompt(promptPath);
-  const role = extractRole(systemPrompt);
+  const memoryPrompt = await loadSystemPrompt(memoryPromptPath);
+  const tokenizer = new DeepSeekTokenizer(resolve(agentConfig.tokenizerFile));
 
-  const history = new HistoryService(historyPath);
+  const history = new HistoryService(historyPath, agentConfig.storage);
   await history.load();
 
   const tokenAccounting = new TokenAccountingService({
@@ -281,6 +46,8 @@ async function main() {
     model: agentConfig.model,
     pricing: agentConfig.pricing,
     contextLimitTokens: agentConfig.contextLimitTokens,
+    tokenizer,
+    storage: agentConfig.storage,
   });
   await tokenAccounting.load();
 
@@ -290,19 +57,64 @@ async function main() {
     tokenAccounting,
   });
 
+  const requestLogger = new RequestLogger({
+    filePath: requestLogPath,
+    tokenAccounting,
+    storage: agentConfig.storage,
+    maxPreviewChars: agentConfig.requestLog?.maxPreviewChars,
+  });
+  await requestLogger.load();
+
   const llm = new LlmService({
-    apiKey: process.env.PROXYAPI_KEY || process.env.OPENAI_API_KEY,
-    baseURL: process.env.OPENAI_BASE_URL || "https://api.proxyapi.ru/openai/v1",
+    apiKey: process.env.DEEPSEEK_KEY || process.env.OPENAI_API_KEY,
+    baseURL: process.env.DEEPSEEK_BASE_URL || "https://api.deepseek.com",
     model: agentConfig.model,
+    tokenAccounting,
+    requestLogger,
+    deepseekConfig: agentConfig.deepseek,
+    maxOutputTokens: agentConfig.maxOutputTokens,
+  });
+
+  const memory = new MemoryService({
+    memoryPath,
+    analysisPrompt: memoryPrompt,
+    llm,
+    storage: agentConfig.storage,
+  });
+  await memory.load();
+
+  const agentRegistry = new AgentRegistry({
+    agents: agentConfig.agents,
+    activeAgentPath: agentConfig.activeAgentFile,
+    storage: agentConfig.storage,
+  });
+  await agentRegistry.load();
+
+  const contextAssembler = new ContextAssembler({
+    agentRegistry,
+    history,
+    contextProviders: [memory, fileContext],
   });
 
   const agent = new AssistantAgent({
     config: agentConfig,
-    systemPrompt,
-    history,
     llm,
     tokenAccounting,
+    memory,
+    contextAssembler,
+    agentRegistry,
+  });
+
+  const commandRouter = new CommandRouter({
+    config: agentConfig,
+    history,
+    tokenAccounting,
     fileContext,
+    memory,
+    contextAssembler,
+    agentRegistry,
+    requestLogger,
+    startedAt,
   });
 
   const rl = readline.createInterface({
@@ -312,12 +124,13 @@ async function main() {
   });
 
   function promptUser() {
-    rl.setPrompt(buildPrompt(tokenAccounting));
+    rl.setPrompt(buildPrompt(tokenAccounting, agentRegistry.getActiveAgent()));
     rl.prompt();
   }
 
   async function shutdown() {
     await history.save();
+    await memory.save();
     rl.close();
     console.log("До свидания!");
   }
@@ -327,10 +140,12 @@ async function main() {
     await shutdown();
   });
 
-  console.log("=== Agent CLI ===");
-  console.log(`Агент: ${agentConfig.name}`);
-  console.log(`Модель: ${agentConfig.model}`);
-  console.log("Введите /help для справки");
+  clearConsole();
+  printWelcome({
+    name: agentConfig.name,
+    model: agentConfig.model,
+    activeAgent: agentRegistry.getActiveAgent(),
+  });
   promptUser();
 
   for await (const line of rl) {
@@ -341,138 +156,21 @@ async function main() {
       continue;
     }
 
-    if (command === "/help") {
-      printHelp();
-      promptUser();
-      continue;
-    }
+    const routeResult = await commandRouter.handle(command);
 
-    if (command === "/info") {
-      printInfo({
-        config: agentConfig,
-        role,
-        history,
-        tokenAccounting,
-        fileContext,
-      });
-      promptUser();
-      continue;
-    }
-
-    if (command === "/history") {
-      printHistory(history);
-      promptUser();
-      continue;
-    }
-
-    if (command === "/stats") {
-      printStats(history, tokenAccounting);
-      promptUser();
-      continue;
-    }
-
-    if (command === "/usage") {
-      printUsage({
-        tokenAccounting,
-        systemPrompt,
-        history,
-        fileContext,
-      });
-      promptUser();
-      continue;
-    }
-
-    if (command === "/clear-usage") {
-      await tokenAccounting.clear();
-      console.log("Статистика токенов очищена.");
-      promptUser();
-      continue;
-    }
-
-    if (command.startsWith("/attach-file ")) {
-      const filePath = command.slice("/attach-file ".length).trim();
-
-      if (!filePath) {
-        console.log("Укажите путь к файлу.");
-        promptUser();
-        continue;
-      }
-
-      try {
-        const file = await fileContext.attachFile(filePath);
-        console.log(
-          `Файл подключен: ${file.relativePath} (~${file.estimatedTokens} tokens).`,
-        );
-      } catch (error) {
-        console.error(`Ошибка подключения файла: ${error.message}`);
-      }
-
-      promptUser();
-      continue;
-    }
-
-    if (command.startsWith("/attach-folder ")) {
-      const folderPath = command.slice("/attach-folder ".length).trim();
-
-      if (!folderPath) {
-        console.log("Укажите путь к папке.");
-        promptUser();
-        continue;
-      }
-
-      try {
-        const files = await fileContext.attachFolder(folderPath);
-        const tokens = files.reduce((total, file) => {
-          return total + file.estimatedTokens;
-        }, 0);
-        console.log(
-          `Папка подключена: ${files.length} файлов, ~${tokens} tokens.`,
-        );
-      } catch (error) {
-        console.error(`Ошибка подключения папки: ${error.message}`);
-      }
-
-      promptUser();
-      continue;
-    }
-
-    if (command === "/files") {
-      printFiles(fileContext);
-      promptUser();
-      continue;
-    }
-
-    if (command === "/clear-files") {
-      fileContext.clear();
-      console.log("Файловый контекст очищен.");
-      promptUser();
-      continue;
-    }
-
-    if (command === "/clear") {
-      await history.clear();
-      await tokenAccounting.clear();
-      console.log("История и статистика токенов очищены.");
-      promptUser();
-      continue;
-    }
-
-    if (command === "/exit") {
+    if (routeResult.shouldExit) {
       await shutdown();
       break;
     }
 
-    if (command.startsWith("/")) {
-      console.log("Неизвестная команда. Введите /help для справки.");
+    if (routeResult.handled) {
       promptUser();
       continue;
     }
 
     try {
       const result = await agent.chat(command);
-      console.log("");
-      console.log(result.answer);
-      console.log("");
+      printAgentAnswer(result.answer, agentRegistry.getActiveAgent());
       printAnswerUsage(result.preflight, tokenAccounting.getLastRecord());
       console.log("");
     } catch (error) {

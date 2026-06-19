@@ -1,31 +1,33 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
 import { randomUUID } from "node:crypto";
-
-const DEFAULT_MESSAGE_OVERHEAD_TOKENS = 4;
+import { JsonStore } from "./json-store.js";
 
 export class TokenAccountingService {
-  constructor({ usagePath, model, pricing, contextLimitTokens }) {
-    this.usagePath = usagePath;
+  constructor({
+    usagePath,
+    model,
+    pricing,
+    contextLimitTokens,
+    tokenizer,
+    storage = {},
+  }) {
+    this.store = new JsonStore({
+      filePath: usagePath,
+      defaultValue: [],
+      format: storage.format,
+      pretty: storage.pretty,
+    });
     this.model = model;
     this.pricing = pricing;
     this.contextLimitTokens = contextLimitTokens;
+    this.tokenizer = tokenizer;
     this.records = [];
   }
 
   async load() {
-    try {
-      const rawUsage = await readFile(this.usagePath, "utf8");
-      const records = JSON.parse(rawUsage);
-      this.records = Array.isArray(records) ? records : [];
-    } catch (error) {
-      if (error.code !== "ENOENT") {
-        console.warn(`Статистика токенов не загружена: ${error.message}`);
-      }
-
-      this.records = [];
-      await this.save();
-    }
+    this.records = await this.store.load({
+      warningLabel: "Статистика токенов",
+      normalize: (records) => (Array.isArray(records) ? records : []),
+    });
   }
 
   inspectRequest({
@@ -33,23 +35,37 @@ export class TokenAccountingService {
     systemPrompt,
     historyMessages,
     fileContextMessage,
+    memoryContextMessage,
     messages,
+    parts = [],
   }) {
     const currentRequestTokens = this.estimateTextTokens(prompt);
-    const systemPromptTokens = this.estimateMessageTokens({
-      role: "system",
-      content: systemPrompt,
+    const partMap = this.summarizeParts(parts);
+    const systemPromptTokens =
+      partMap.systemPromptTokens ||
+      this.estimateMessageTokens({
+        role: "system",
+        content: systemPrompt,
+      });
+    const historyTokens =
+      partMap.historyTokens || this.estimateMessagesTokens(historyMessages);
+    const fileContextTokens =
+      partMap.fileContextTokens ||
+      (fileContextMessage ? this.estimateMessageTokens(fileContextMessage) : 0);
+    const memoryContextTokens =
+      partMap.memoryContextTokens ||
+      (memoryContextMessage
+        ? this.estimateMessageTokens(memoryContextMessage)
+        : 0);
+    const estimatedInputTokens = this.estimateMessagesTokens(messages, {
+      addGenerationPrompt: true,
     });
-    const historyTokens = this.estimateMessagesTokens(historyMessages);
-    const fileContextTokens = fileContextMessage
-      ? this.estimateMessageTokens(fileContextMessage)
-      : 0;
-    const estimatedInputTokens = this.estimateMessagesTokens(messages);
 
     return {
       currentRequestTokens,
       historyTokens,
       fileContextTokens,
+      memoryContextTokens,
       systemPromptTokens,
       estimatedInputTokens,
       contextLimitTokens: this.contextLimitTokens,
@@ -61,7 +77,32 @@ export class TokenAccountingService {
     };
   }
 
-  async recordSuccess({ model, prompt, responseText, usage, preflight }) {
+  inspectMessages({
+    prompt = "",
+    messages = [],
+    parts = {},
+  }) {
+    const estimatedInputTokens = this.estimateMessagesTokens(messages, {
+      addGenerationPrompt: true,
+    });
+
+    return {
+      currentRequestTokens: parts.currentRequestTokens ?? this.estimateTextTokens(prompt),
+      historyTokens: parts.historyTokens ?? 0,
+      fileContextTokens: parts.fileContextTokens ?? 0,
+      memoryContextTokens: parts.memoryContextTokens ?? 0,
+      systemPromptTokens: parts.systemPromptTokens ?? 0,
+      estimatedInputTokens,
+      contextLimitTokens: this.contextLimitTokens,
+      estimatedTokensBeforeOverflow: Math.max(
+        this.contextLimitTokens - estimatedInputTokens,
+        0,
+      ),
+      isLikelyOverflow: estimatedInputTokens > this.contextLimitTokens,
+    };
+  }
+
+  async recordSuccess({ model, prompt, responseText, usage, preflight, agent }) {
     const normalizedUsage = this.normalizeUsage(usage);
     const responseEstimate = this.estimateTextTokens(responseText);
     const outputTokens = normalizedUsage.outputTokens || responseEstimate;
@@ -96,11 +137,18 @@ export class TokenAccountingService {
       preflight,
       part: "system",
     });
+    const memoryContextTokens = this.distributeActualInputTokens({
+      actualInputTokens: inputTokens,
+      preflight,
+      part: "memory",
+    });
 
     const record = {
       id: randomUUID(),
       timestamp: new Date().toISOString(),
       model,
+      agentId: agent?.id || null,
+      agentName: agent?.name || null,
       status: "success",
       promptPreview: this.preview(prompt),
       preflight,
@@ -113,11 +161,12 @@ export class TokenAccountingService {
         currentRequestTokens,
         historyTokens,
         fileContextTokens,
+        memoryContextTokens,
         systemPromptTokens,
       },
       cost: {
         ...cost,
-        currentRequestRub: this.distributeInputCost({
+        currentRequestUsd: this.distributeInputCost({
           cost,
           inputTokens,
           partTokens: currentRequestTokens,
@@ -130,11 +179,13 @@ export class TokenAccountingService {
     return record;
   }
 
-  async recordFailure({ model, prompt, preflight, error }) {
+  async recordFailure({ model, prompt, preflight, error, agent }) {
     const record = {
       id: randomUUID(),
       timestamp: new Date().toISOString(),
       model,
+      agentId: agent?.id || null,
+      agentName: agent?.name || null,
       status: "failure",
       promptPreview: this.preview(prompt),
       preflight,
@@ -167,8 +218,8 @@ export class TokenAccountingService {
         summary.totalTokens += record.usage?.totalTokens || 0;
         summary.cachedInputTokens += record.usage?.cachedInputTokens || 0;
         summary.currentRequestTokens += record.usage?.currentRequestTokens || 0;
-        summary.totalCostRub += record.cost?.totalRub || 0;
-        summary.currentRequestCostRub += record.cost?.currentRequestRub || 0;
+        summary.totalCostUsd += record.cost?.totalUsd || 0;
+        summary.currentRequestCostUsd += record.cost?.currentRequestUsd || 0;
 
         return summary;
       },
@@ -181,8 +232,8 @@ export class TokenAccountingService {
         totalTokens: 0,
         cachedInputTokens: 0,
         currentRequestTokens: 0,
-        totalCostRub: 0,
-        currentRequestCostRub: 0,
+        totalCostUsd: 0,
+        currentRequestCostUsd: 0,
       },
     );
   }
@@ -200,11 +251,43 @@ export class TokenAccountingService {
   }
 
   async save() {
-    await mkdir(dirname(this.usagePath), { recursive: true });
-    await writeFile(
-      this.usagePath,
-      `${JSON.stringify(this.records, null, 2)}\n`,
-      "utf8",
+    await this.store.save(this.records);
+  }
+
+  summarizeParts(parts = []) {
+    return (parts || []).reduce(
+      (summary, part) => {
+        const tokens = this.estimateMessageTokens({
+          role: part.role,
+          content: part.content,
+        });
+
+        if (part.category === "system_prompt") {
+          summary.systemPromptTokens += tokens;
+        } else if (part.category === "history") {
+          summary.historyTokens += tokens;
+        } else if (part.category === "file_context") {
+          summary.fileContextTokens += tokens;
+        } else if (
+          [
+            "memory_context",
+            "project_memory",
+            "open_tasks",
+            "global_constraints",
+            "working_memory",
+          ].includes(part.category)
+        ) {
+          summary.memoryContextTokens += tokens;
+        }
+
+        return summary;
+      },
+      {
+        systemPromptTokens: 0,
+        historyTokens: 0,
+        fileContextTokens: 0,
+        memoryContextTokens: 0,
+      },
     );
   }
 
@@ -228,6 +311,7 @@ export class TokenAccountingService {
     const outputTokens = usage.output_tokens || usage.completion_tokens || 0;
     const totalTokens = usage.total_tokens || inputTokens + outputTokens;
     const cachedInputTokens =
+      usage.prompt_cache_hit_tokens ||
       usage.input_tokens_details?.cached_tokens ||
       usage.prompt_tokens_details?.cached_tokens ||
       0;
@@ -249,19 +333,19 @@ export class TokenAccountingService {
     }
 
     const billableInputTokens = Math.max(inputTokens - cachedInputTokens, 0);
-    const inputRub =
-      (billableInputTokens / 1_000_000) * pricing.inputRubPerMillion;
-    const cachedInputRub =
-      (cachedInputTokens / 1_000_000) * pricing.cachedInputRubPerMillion;
-    const outputRub = (outputTokens / 1_000_000) * pricing.outputRubPerMillion;
+    const inputUsd =
+      (billableInputTokens / 1_000_000) * pricing.inputUsdPerMillion;
+    const cachedInputUsd =
+      (cachedInputTokens / 1_000_000) * pricing.cachedInputUsdPerMillion;
+    const outputUsd = (outputTokens / 1_000_000) * pricing.outputUsdPerMillion;
 
     return {
       model,
       pricingFound: true,
-      inputRub,
-      cachedInputRub,
-      outputRub,
-      totalRub: inputRub + cachedInputRub + outputRub,
+      inputUsd,
+      cachedInputUsd,
+      outputUsd,
+      totalUsd: inputUsd + cachedInputUsd + outputUsd,
     };
   }
 
@@ -269,28 +353,41 @@ export class TokenAccountingService {
     return {
       model,
       pricingFound: false,
-      inputRub: 0,
-      cachedInputRub: 0,
-      outputRub: 0,
-      totalRub: 0,
+      inputUsd: 0,
+      cachedInputUsd: 0,
+      outputUsd: 0,
+      totalUsd: 0,
     };
   }
 
-  estimateMessagesTokens(messages) {
+  estimateMessagesTokens(messages, { addGenerationPrompt = false } = {}) {
+    if (this.tokenizer) {
+      return this.tokenizer.countMessages(messages, {
+        addGenerationPrompt,
+      });
+    }
+
     return messages.reduce((total, message) => {
       return total + this.estimateMessageTokens(message);
     }, 0);
   }
 
   estimateMessageTokens(message) {
+    if (this.tokenizer) {
+      return this.tokenizer.countMessage(message);
+    }
+
     return (
-      DEFAULT_MESSAGE_OVERHEAD_TOKENS +
       this.estimateTextTokens(message.role) +
       this.estimateTextTokens(message.content)
     );
   }
 
   estimateTextTokens(text = "") {
+    if (this.tokenizer) {
+      return this.tokenizer.count(text);
+    }
+
     const normalized = String(text).trim();
 
     if (!normalized) {
@@ -298,13 +395,7 @@ export class TokenAccountingService {
     }
 
     const words = normalized.match(/[\p{L}\p{N}_]+|[^\s\p{L}\p{N}_]/gu) || [];
-    const cyrillicChars =
-      normalized.match(/\p{Script=Cyrillic}/gu)?.length || 0;
-    const asciiChars = normalized.match(/[\x00-\x7F]/g)?.length || 0;
-    const otherChars = normalized.length - cyrillicChars - asciiChars;
-    const charEstimate = cyrillicChars / 2.7 + asciiChars / 4 + otherChars / 2;
-
-    return Math.max(1, Math.ceil((words.length + charEstimate) / 2));
+    return Math.max(1, Math.ceil(words.length / 0.75));
   }
 
   distributeActualInputTokens({ actualInputTokens, preflight, part }) {
@@ -316,6 +407,7 @@ export class TokenAccountingService {
       current: preflight.currentRequestTokens,
       history: preflight.historyTokens,
       files: preflight.fileContextTokens || 0,
+      memory: preflight.memoryContextTokens || 0,
       system: preflight.systemPromptTokens,
     };
 
@@ -329,7 +421,7 @@ export class TokenAccountingService {
       return 0;
     }
 
-    const inputCost = (cost.inputRub || 0) + (cost.cachedInputRub || 0);
+    const inputCost = (cost.inputUsd || 0) + (cost.cachedInputUsd || 0);
     return (inputCost * partTokens) / inputTokens;
   }
 

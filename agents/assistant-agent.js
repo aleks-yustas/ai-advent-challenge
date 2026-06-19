@@ -1,80 +1,82 @@
 export class AssistantAgent {
   constructor({
     config,
-    systemPrompt,
-    history,
     llm,
     tokenAccounting,
-    fileContext,
+    memory,
+    contextAssembler,
+    agentRegistry,
   }) {
     this.config = config;
-    this.systemPrompt = systemPrompt;
-    this.history = history;
     this.llm = llm;
     this.tokenAccounting = tokenAccounting;
-    this.fileContext = fileContext;
+    this.memory = memory;
+    this.contextAssembler = contextAssembler;
+    this.agentRegistry = agentRegistry;
+    this.history = contextAssembler.history;
   }
 
   async chat(prompt) {
-    const historyBeforeRequest = this.history.getMessages();
     this.history.addUser(prompt);
     await this.history.save();
 
-    const messages = this.buildContext();
+    if (this.memory) {
+      try {
+        await this.memory.updateFromUserMessage({
+          userPrompt: prompt,
+        });
+      } catch (memoryError) {
+        console.warn(`Память не обновлена до запроса: ${memoryError.message}`);
+      }
+    }
+
+    const context = this.contextAssembler.assemble();
     const preflight = this.tokenAccounting.inspectRequest({
       prompt,
-      systemPrompt: this.systemPrompt,
-      historyMessages: historyBeforeRequest,
-      fileContextMessage: this.fileContext.getContextMessage(),
-      messages,
+      systemPrompt: context.systemPrompt,
+      historyMessages: context.historyMessages,
+      fileContextMessage: context.fileContextMessage,
+      memoryContextMessage: context.memoryContextMessage,
+      messages: context.messages,
+      parts: context.parts,
     });
 
     try {
-      const result = await this.llm.generate(messages);
+      const activeAgent = this.agentRegistry.getActiveAgent();
+      const result = await this.llm.request({
+        messages: context.messages,
+        prompt,
+        operation: "chat",
+        preflight,
+        agent: activeAgent,
+        requestParts: context.parts,
+      });
 
-      this.history.addAssistant(result.text);
+      this.history.addAssistant(result.text, {
+        agentId: activeAgent.id,
+        agentName: activeAgent.name,
+      });
       await this.history.save();
 
-      await this.tokenAccounting.recordSuccess({
-        model: this.config.model,
-        prompt,
-        responseText: result.text,
-        usage: result.usage,
-        preflight,
-      });
+      if (this.memory) {
+        try {
+          await this.memory.updateFromExchange({
+            userPrompt: prompt,
+            assistantResponse: result.text,
+          });
+        } catch (memoryError) {
+          console.warn(`Память не обновлена: ${memoryError.message}`);
+        }
+      }
 
       return {
         answer: result.text,
-        preflight,
+        preflight: result.preflight || preflight,
         usage: result.usage,
+        accountingRecord: result.accountingRecord,
       };
     } catch (error) {
-      await this.tokenAccounting.recordFailure({
-        model: this.config.model,
-        prompt,
-        preflight,
-        error,
-      });
-
       throw error;
     }
-  }
-
-  buildContext() {
-    const fileContextMessage = this.fileContext.getContextMessage();
-    const messages = [
-      {
-        role: "system",
-        content: this.systemPrompt,
-      },
-    ];
-
-    if (fileContextMessage) {
-      messages.push(fileContextMessage);
-    }
-
-    messages.push(...this.history.getMessages());
-
-    return messages;
   }
 }
