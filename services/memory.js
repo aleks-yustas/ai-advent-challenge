@@ -10,9 +10,20 @@ import {
   sanitizeString,
   TASK_STATUSES,
 } from "./memory-normalizer.js";
+import {
+  buildMemoryAnalysisMessages,
+  buildMemoryRequestParts,
+} from "./memory/memory-request-builder.js";
+import { collectDialogueMessages } from "./memory/memory-source-messages.js";
 
 export class MemoryService {
-  constructor({ memoryPath, analysisPrompt, llm, storage = {} }) {
+  constructor({
+    memoryPath,
+    analysisPrompt,
+    llm,
+    storage = {},
+    payloadFormat = "json",
+  }) {
     this.store = new JsonStore({
       filePath: memoryPath,
       defaultValue: createDefaultMemoryState,
@@ -21,6 +32,7 @@ export class MemoryService {
     });
     this.analysisPrompt = analysisPrompt;
     this.llm = llm;
+    this.payloadFormat = payloadFormat;
     this.state = createDefaultMemoryState();
   }
 
@@ -49,6 +61,12 @@ export class MemoryService {
 
   getContextMessages() {
     return buildMemoryContextMessages(this.state);
+  }
+
+  getProjectPolicy() {
+    return JSON.parse(
+      JSON.stringify(this.state.longTermMemory.projectPolicy || {}),
+    );
   }
 
   getTasks() {
@@ -80,9 +98,15 @@ export class MemoryService {
 
     return (
       this.state.workingMemory.agentTasks.find((task) => {
-        return !["выполнена", "отменена"].includes(task.status);
+        return !["выполнена", "отменена", "заблокирована"].includes(task.status);
       }) || null
     );
+  }
+
+  getWorkflowState() {
+    return {
+      ...this.state.workingMemory.workflow,
+    };
   }
 
   hasContext() {
@@ -94,7 +118,10 @@ export class MemoryService {
   }
 
   async updateFromExchange({ userPrompt, assistantResponse }) {
-    const requestMessages = this.buildAnalysisMessages({
+    const requestMessages = buildMemoryAnalysisMessages({
+      analysisPrompt: this.analysisPrompt,
+      payloadFormat: this.payloadFormat,
+      state: this.state,
       mode: "exchange",
       userPrompt,
       assistantResponse,
@@ -109,7 +136,7 @@ export class MemoryService {
         topK: 20,
       },
       normalize: normalizeMemoryAnalysis,
-      requestParts: this.buildRequestParts(requestMessages, "memory-exchange"),
+      requestParts: buildMemoryRequestParts(requestMessages, "memory-exchange"),
     });
 
     this.applyAnalysis(analysis.data);
@@ -120,7 +147,10 @@ export class MemoryService {
   }
 
   async updateFromUserMessage({ userPrompt }) {
-    const requestMessages = this.buildAnalysisMessages({
+    const requestMessages = buildMemoryAnalysisMessages({
+      analysisPrompt: this.analysisPrompt,
+      payloadFormat: this.payloadFormat,
+      state: this.state,
       mode: "user-message",
       userPrompt,
     });
@@ -134,7 +164,7 @@ export class MemoryService {
         topK: 20,
       },
       normalize: normalizeMemoryAnalysis,
-      requestParts: this.buildRequestParts(
+      requestParts: buildMemoryRequestParts(
         requestMessages,
         "memory-user-message",
       ),
@@ -148,22 +178,12 @@ export class MemoryService {
   }
 
   async compressHistory(messages) {
-    const sourceMessages = Array.isArray(messages)
-      ? messages
-          .filter((message) => {
-            return (
-              message &&
-              ["user", "assistant"].includes(message.role) &&
-              typeof message.content === "string"
-            );
-          })
-          .map((message) => ({
-            role: message.role,
-            content: message.content,
-          }))
-      : [];
+    const sourceMessages = collectDialogueMessages(messages);
 
-    const requestMessages = this.buildAnalysisMessages({
+    const requestMessages = buildMemoryAnalysisMessages({
+      analysisPrompt: this.analysisPrompt,
+      payloadFormat: this.payloadFormat,
+      state: this.state,
       mode: "history-compression",
       history: sourceMessages,
     });
@@ -177,7 +197,7 @@ export class MemoryService {
         topK: 20,
       },
       normalize: normalizeMemoryAnalysis,
-      requestParts: this.buildRequestParts(
+      requestParts: buildMemoryRequestParts(
         requestMessages,
         "history-compression",
       ),
@@ -193,28 +213,17 @@ export class MemoryService {
       requestMessages,
       responseText: analysis.text,
       usage: analysis.usage,
-      preflight: analysis.preflight,
       accountingRecord: analysis.accountingRecord,
     };
   }
 
   async adaptMemory(messages) {
-    const sourceMessages = Array.isArray(messages)
-      ? messages
-          .filter((message) => {
-            return (
-              message &&
-              ["user", "assistant"].includes(message.role) &&
-              typeof message.content === "string"
-            );
-          })
-          .map((message) => ({
-            role: message.role,
-            content: message.content,
-          }))
-      : [];
+    const sourceMessages = collectDialogueMessages(messages);
 
-    const requestMessages = this.buildAnalysisMessages({
+    const requestMessages = buildMemoryAnalysisMessages({
+      analysisPrompt: this.analysisPrompt,
+      payloadFormat: this.payloadFormat,
+      state: this.state,
       mode: "memory-adaptation",
       history: sourceMessages,
     });
@@ -228,7 +237,7 @@ export class MemoryService {
         topK: 20,
       },
       normalize: normalizeMemoryAnalysis,
-      requestParts: this.buildRequestParts(
+      requestParts: buildMemoryRequestParts(
         requestMessages,
         "memory-adaptation",
       ),
@@ -244,123 +253,8 @@ export class MemoryService {
       requestMessages,
       responseText: analysis.text,
       usage: analysis.usage,
-      preflight: analysis.preflight,
       accountingRecord: analysis.accountingRecord,
     };
-  }
-
-  async migrateStructure(messages) {
-    const sourceMessages = Array.isArray(messages)
-      ? messages
-          .filter((message) => {
-            return (
-              message &&
-              ["user", "assistant"].includes(message.role) &&
-              typeof message.content === "string"
-            );
-          })
-          .map((message) => ({
-            role: message.role,
-            content: message.content,
-          }))
-      : [];
-
-    const requestMessages = this.buildAnalysisMessages({
-      mode: "memory-structure-migration",
-      history: sourceMessages,
-    });
-    const analysis = await this.llm.requestJson({
-      messages: requestMessages,
-      prompt: "/memory migrate-structure",
-      operation: "memory-structure-migration",
-      options: {
-        temperature: 0.1,
-        topP: 1,
-        topK: 20,
-      },
-      normalize: normalizeMemoryAnalysis,
-      requestParts: this.buildRequestParts(
-        requestMessages,
-        "memory-structure-migration",
-      ),
-    });
-
-    this.applyAnalysis(analysis.data);
-    this.state.updatedAt = new Date().toISOString();
-    await this.save();
-
-    return {
-      analysis: analysis.data,
-      processedMessages: sourceMessages.length,
-      requestMessages,
-      responseText: analysis.text,
-      usage: analysis.usage,
-      preflight: analysis.preflight,
-      accountingRecord: analysis.accountingRecord,
-    };
-  }
-
-  buildAnalysisMessages({
-    mode,
-    userPrompt,
-    assistantResponse = "",
-    history = [],
-  }) {
-    return [
-      {
-        role: "system",
-        content: this.analysisPrompt,
-      },
-      {
-        role: "user",
-        content: JSON.stringify(
-          {
-            mode,
-            currentMemory: this.state,
-            history:
-              [
-                "history-compression",
-                "memory-adaptation",
-                "memory-structure-migration",
-              ].includes(mode)
-                ? history
-                : undefined,
-            exchange:
-              mode === "user-message"
-                ? {
-                    user: userPrompt,
-                    assistant: "",
-                    note: "assistant response is not available yet; update only facts already known from the user message and existing memory",
-                  }
-                : [
-                      "history-compression",
-                      "memory-adaptation",
-                      "memory-structure-migration",
-                    ].includes(mode)
-                  ? undefined
-                : {
-                    user: userPrompt,
-                    assistant: assistantResponse,
-                  },
-          },
-          null,
-          2,
-        ),
-      },
-    ];
-  }
-
-  buildRequestParts(messages, labelPrefix) {
-    return messages.map((message, index) => ({
-      key: `${labelPrefix}-${index + 1}`,
-      label:
-        message.role === "system"
-          ? `${labelPrefix} system prompt`
-          : `${labelPrefix} payload`,
-      category: message.role === "system" ? "system_prompt" : "memory_payload",
-      role: message.role,
-      content: message.content,
-    }));
   }
 
   applyAnalysis(analysis) {
@@ -374,11 +268,68 @@ export class MemoryService {
     this.state.workingMemory.openQuestions =
       analysis.workingMemory.openQuestions;
     this.state.workingMemory.artifacts = analysis.workingMemory.artifacts;
+    if (analysis.workingMemory.workflow?.activeTaskId) {
+      this.state.workingMemory.workflow = analysis.workingMemory.workflow;
+    }
 
     if (analysis.longTermMemory.memoryDocument) {
       this.state.longTermMemory.memoryDocument =
         analysis.longTermMemory.memoryDocument;
     }
+
+    this.state.longTermMemory.projectPolicy =
+      analysis.longTermMemory.projectPolicy ||
+      createDefaultMemoryState().longTermMemory.projectPolicy;
+  }
+
+  async rejectTaskByPolicy(identifier, violation) {
+    const normalizedId = sanitizeString(identifier).toLowerCase();
+
+    if (!normalizedId) {
+      throw new Error("Не указан идентификатор задачи.");
+    }
+
+    let removedTask = null;
+    const reason = sanitizeString(
+      violation?.message ||
+        violation?.rule?.violationMessage ||
+        violation?.rule?.summary ||
+        "Задача нарушает правила проекта.",
+    );
+
+    this.state.workingMemory.agentTasks = this.state.workingMemory.agentTasks.filter(
+      (task) => {
+        if (
+          task.id.toLowerCase() === normalizedId ||
+          task.title.toLowerCase() === normalizedId
+        ) {
+          removedTask = {
+            ...task,
+            status: "отменена",
+            result: reason,
+            updatedAt: new Date().toISOString(),
+          };
+          return false;
+        }
+
+        return true;
+      },
+    );
+
+    if (!removedTask) {
+      throw new Error("Задача не найдена.");
+    }
+
+    this.state.workingMemory.currentTask = "";
+    this.state.workingMemory.taskStatus = "";
+    this.state.workingMemory.taskSummary = reason;
+    this.state.workingMemory.openQuestions = [];
+    this.state.workingMemory.workflow =
+      createDefaultMemoryState().workingMemory.workflow;
+    this.state.updatedAt = new Date().toISOString();
+    await this.save();
+
+    return removedTask;
   }
 
   async updateTaskStatus(identifier, status) {
@@ -434,6 +385,41 @@ export class MemoryService {
     return updatedTask;
   }
 
+  async updateTask(identifier, updater) {
+    const normalizedId = sanitizeString(identifier).toLowerCase();
+
+    if (!normalizedId) {
+      throw new Error("Не указан идентификатор задачи.");
+    }
+
+    let updatedTask = null;
+
+    this.state.workingMemory.agentTasks = this.state.workingMemory.agentTasks.map(
+      (task) => {
+        if (
+          task.id.toLowerCase() !== normalizedId &&
+          task.title.toLowerCase() !== normalizedId
+        ) {
+          return task;
+        }
+
+        updatedTask = updater({
+          ...task,
+        });
+
+        return updatedTask;
+      },
+    );
+
+    if (!updatedTask) {
+      throw new Error("Задача не найдена.");
+    }
+
+    this.state.updatedAt = new Date().toISOString();
+    await this.save();
+    return updatedTask;
+  }
+
   async updateTaskResult(identifier, result) {
     const normalizedId = sanitizeString(identifier).toLowerCase();
     const normalizedResult = sanitizeString(result);
@@ -471,6 +457,70 @@ export class MemoryService {
     await this.save();
 
     return updatedTask;
+  }
+
+  async setWorkflowState(nextWorkflow) {
+    this.state.workingMemory.workflow = {
+      ...this.state.workingMemory.workflow,
+      ...nextWorkflow,
+    };
+    this.state.updatedAt = new Date().toISOString();
+    await this.save();
+    return this.getWorkflowState();
+  }
+
+  async clearWorkflowState() {
+    const defaults = createDefaultMemoryState().workingMemory.workflow;
+    this.state.workingMemory.workflow = defaults;
+    this.state.updatedAt = new Date().toISOString();
+    await this.save();
+    return this.getWorkflowState();
+  }
+
+  async setWorkingSnapshot({
+    currentStage,
+    taskSummary,
+    currentTask,
+    taskStatus,
+    usedTools,
+    constraints,
+    openQuestions,
+    artifacts,
+  }) {
+    if (currentStage !== undefined) {
+      this.state.workingMemory.currentStage = currentStage;
+    }
+
+    if (taskSummary !== undefined) {
+      this.state.workingMemory.taskSummary = taskSummary;
+    }
+
+    if (currentTask !== undefined) {
+      this.state.workingMemory.currentTask = currentTask;
+    }
+
+    if (taskStatus !== undefined) {
+      this.state.workingMemory.taskStatus = taskStatus;
+    }
+
+    if (usedTools !== undefined) {
+      this.state.workingMemory.usedTools = usedTools;
+    }
+
+    if (constraints !== undefined) {
+      this.state.workingMemory.constraints = constraints;
+    }
+
+    if (openQuestions !== undefined) {
+      this.state.workingMemory.openQuestions = openQuestions;
+    }
+
+    if (artifacts !== undefined) {
+      this.state.workingMemory.artifacts = artifacts;
+    }
+
+    this.state.updatedAt = new Date().toISOString();
+    await this.save();
   }
 
   async clearWorkingMemory() {

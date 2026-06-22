@@ -60,7 +60,6 @@ export class LlmService {
     messages,
     prompt = "",
     operation = "llm-request",
-    preflight = null,
     options = {},
     agent = null,
     requestParts = [],
@@ -71,14 +70,6 @@ export class LlmService {
     if (resolvedOptions.topK !== undefined && resolvedOptions.topK !== null) {
       ignoredOptions.push("top_k");
     }
-
-    const actualPreflight =
-      preflight ||
-      this.tokenAccounting?.inspectMessages({
-        prompt,
-        messages,
-      }) ||
-      null;
 
     const startedAt = Date.now();
 
@@ -92,9 +83,7 @@ export class LlmService {
         ? await this.tokenAccounting.recordSuccess({
             model: resolvedOptions.model,
             prompt: prompt || operation,
-            responseText: text,
             usage,
-            preflight: actualPreflight,
             agent,
           })
         : null;
@@ -116,7 +105,6 @@ export class LlmService {
                   role: message.role,
                   content: message.content,
                 })),
-          preflight: actualPreflight,
           options: resolvedOptions,
           status: "success",
           usage,
@@ -128,7 +116,6 @@ export class LlmService {
         text,
         usage,
         options: resolvedOptions,
-        preflight: actualPreflight,
         accountingRecord,
         ignoredOptions,
       };
@@ -150,7 +137,6 @@ export class LlmService {
                   role: message.role,
                   content: message.content,
                 })),
-          preflight: actualPreflight,
           options: resolvedOptions,
           status: "failure",
           error,
@@ -162,7 +148,6 @@ export class LlmService {
         await this.tokenAccounting.recordFailure({
           model: resolvedOptions.model,
           prompt: prompt || operation,
-          preflight: actualPreflight,
           error,
           agent,
         });
@@ -181,7 +166,6 @@ export class LlmService {
     return {
       text: response.text,
       usage: response.usage,
-      preflight: response.preflight,
       accountingRecord: response.accountingRecord,
       options: response.options,
       ignoredOptions: response.ignoredOptions,
@@ -202,7 +186,6 @@ export class LlmService {
     messages,
     prompt = "",
     operation = "llm-json-request",
-    preflight = null,
     options = {},
     agent = null,
     normalize = (value) => value,
@@ -212,7 +195,6 @@ export class LlmService {
       messages,
       prompt,
       operation,
-      preflight,
       options,
       agent,
       requestParts,

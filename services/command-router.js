@@ -19,6 +19,10 @@ import {
   printTasks,
   printUsage,
   printWorkingMemory,
+  printWorkflowStageResult,
+  printWorkflowStageStart,
+  printWorkflowStatus,
+  printWorkflowTransition,
   printOpenTasks,
 } from "./cli-renderer.js";
 
@@ -32,6 +36,7 @@ export class CommandRouter {
     contextAssembler,
     agentRegistry,
     requestLogger,
+    taskWorkflow,
     startedAt,
   }) {
     this.config = config;
@@ -42,6 +47,7 @@ export class CommandRouter {
     this.contextAssembler = contextAssembler;
     this.agentRegistry = agentRegistry;
     this.requestLogger = requestLogger;
+    this.taskWorkflow = taskWorkflow;
     this.startedAt = startedAt;
     this.exactHandlers = new Map([
       ["/help", () => this.handleHelp()],
@@ -51,6 +57,11 @@ export class CommandRouter {
       ["/history", () => this.handleHistory()],
       ["/stats", () => this.handleStats()],
       ["/usage", () => this.handleUsage()],
+      ["/workflow status", () => this.handleWorkflowStatus()],
+      ["/workflow run", () => this.handleWorkflowRun()],
+      ["/workflow approve", () => this.handleWorkflowApprove()],
+      ["/workflow retry-planning", () => this.handleWorkflowRetryPlanning()],
+      ["/workflow back-planning", () => this.handleWorkflowBackPlanning()],
       ["/request-log", () => this.handleRequestLog()],
       ["/request-log list", () => this.handleRequestLogList()],
       ["/request-log clear", () => this.handleRequestLogClear()],
@@ -58,7 +69,6 @@ export class CommandRouter {
       ["/memory working", () => this.handleWorkingMemory()],
       ["/memory long-term", () => this.handleLongTermMemory()],
       ["/memory adapt", () => this.handleAdaptMemory()],
-      ["/memory migrate-structure", () => this.handleMigrateMemoryStructure()],
       ["/memory clear-working", () => this.handleClearWorkingMemory()],
       ["/memory clear-all", () => this.handleClearAllMemory()],
       ["/tasks", () => this.handleTasks()],
@@ -84,6 +94,10 @@ export class CommandRouter {
       {
         prefix: "/agent use ",
         handler: (command) => this.handleUseAgent(command),
+      },
+      {
+        prefix: "/workflow start ",
+        handler: (command) => this.handleWorkflowStart(command),
       },
       {
         prefix: "/task status ",
@@ -166,6 +180,123 @@ export class CommandRouter {
     return { handled: true, shouldExit: false };
   }
 
+  async handleWorkflowStatus() {
+    printWorkflowStatus(this.taskWorkflow.getStatus());
+    return { handled: true, shouldExit: false };
+  }
+
+  async handleWorkflowStart(command) {
+    const identifier = command.slice("/workflow start ".length).trim();
+
+    if (!identifier) {
+      console.log("Использование: /workflow start <id>");
+      return { handled: true, shouldExit: false };
+    }
+
+    try {
+      const result = await this.taskWorkflow.start(identifier);
+      console.log(`Workflow запущен для задачи ${result.task.title}.`);
+      if (result.notice) {
+        console.log(result.notice);
+      }
+      printWorkflowStatus(this.taskWorkflow.getStatus());
+      printOperationUsage(result.accountingRecord, "Оркестрация задачи");
+    } catch (error) {
+      if (error.code === "TASK_POLICY_VIOLATION") {
+        const kind = error.policyCheck?.ruleType
+          ? ` (${error.policyCheck.ruleType})`
+          : "";
+        console.error(`Запуск задачи запрещен${kind}: ${error.message}`);
+        return { handled: true, shouldExit: false };
+      }
+
+      console.error(`Ошибка запуска workflow: ${error.message}`);
+    }
+
+    return { handled: true, shouldExit: false };
+  }
+
+  async handleWorkflowRun() {
+    try {
+      const status = this.taskWorkflow.getStatus();
+
+      if (status.workflow.awaitingApproval) {
+        console.error(
+          "Текущий этап уже завершен. Сначала подтвердите переход командой /workflow approve.",
+        );
+        return { handled: true, shouldExit: false };
+      }
+
+      printWorkflowStageStart(this.taskWorkflow.getStatus());
+      const result = await this.taskWorkflow.runCurrentStage();
+      printWorkflowStageResult(result);
+      printOperationUsage(
+        result.accountingRecord,
+        `Этап ${result.stage} workflow`,
+      );
+    } catch (error) {
+      console.error(`Ошибка выполнения этапа workflow: ${error.message}`);
+    }
+
+    return { handled: true, shouldExit: false };
+  }
+
+  async handleWorkflowApprove() {
+    try {
+      const result = await this.taskWorkflow.approveCurrentStage();
+      printWorkflowTransition(result);
+
+      if (!result.completed && result.nextStage) {
+        const nextStatus = this.taskWorkflow.getStatus();
+        printWorkflowStageStart(nextStatus);
+        const stageResult = await this.taskWorkflow.runCurrentStage();
+        printWorkflowStageResult(stageResult);
+        printOperationUsage(
+          stageResult.accountingRecord,
+          `Этап ${stageResult.stage} workflow`,
+        );
+      }
+
+      printWorkflowStatus(this.taskWorkflow.getStatus());
+    } catch (error) {
+      console.error(`Ошибка подтверждения этапа workflow: ${error.message}`);
+    }
+
+    return { handled: true, shouldExit: false };
+  }
+
+  async handleWorkflowRetryPlanning() {
+    try {
+      const result = await this.taskWorkflow.restartPlanning();
+      printWorkflowStageResult(result);
+      printOperationUsage(
+        result.accountingRecord,
+        `Этап ${result.stage} workflow`,
+      );
+      printWorkflowStatus(this.taskWorkflow.getStatus());
+    } catch (error) {
+      console.error(`Ошибка повторного planning: ${error.message}`);
+    }
+
+    return { handled: true, shouldExit: false };
+  }
+
+  async handleWorkflowBackPlanning() {
+    try {
+      const result = await this.taskWorkflow.returnToPlanning();
+      printWorkflowStageResult(result);
+      printOperationUsage(
+        result.accountingRecord,
+        `Этап ${result.stage} workflow`,
+      );
+      printWorkflowStatus(this.taskWorkflow.getStatus());
+    } catch (error) {
+      console.error(`Ошибка возврата в planning: ${error.message}`);
+    }
+
+    return { handled: true, shouldExit: false };
+  }
+
   async handleRequestLog() {
     printRequestLog(this.requestLogger.getLastRecord());
     return { handled: true, shouldExit: false };
@@ -213,30 +344,6 @@ export class CommandRouter {
       printOperationUsage(result.accountingRecord, "Адаптация памяти");
     } catch (error) {
       console.error(`Ошибка адаптации памяти: ${error.message}`);
-    }
-
-    return { handled: true, shouldExit: false };
-  }
-
-  async handleMigrateMemoryStructure() {
-    const messages = this.history.getMessages();
-
-    if (messages.length === 0 && !this.memory.hasMemory()) {
-      console.log("Нет данных для преобразования памяти.");
-      return { handled: true, shouldExit: false };
-    }
-
-    try {
-      const result = await this.memory.migrateStructure(messages);
-      console.log(
-        `Память преобразована к новой структуре задач. Обработано сообщений: ${result.processedMessages}.`,
-      );
-      printOperationUsage(
-        result.accountingRecord,
-        "Преобразование памяти к новой структуре",
-      );
-    } catch (error) {
-      console.error(`Ошибка преобразования памяти: ${error.message}`);
     }
 
     return { handled: true, shouldExit: false };
@@ -377,9 +484,7 @@ export class CommandRouter {
 
     try {
       const file = await this.fileContext.attachFile(filePath);
-      console.log(
-        `Файл подключен: ${file.relativePath} (~${file.estimatedTokens} tokens).`,
-      );
+      console.log(`Файл подключен: ${file.relativePath}.`);
     } catch (error) {
       console.error(`Ошибка подключения файла: ${error.message}`);
     }
@@ -397,10 +502,10 @@ export class CommandRouter {
 
     try {
       const files = await this.fileContext.attachFolder(folderPath);
-      const tokens = files.reduce((total, file) => {
-        return total + file.estimatedTokens;
+      const bytes = files.reduce((total, file) => {
+        return total + file.bytes;
       }, 0);
-      console.log(`Папка подключена: ${files.length} файлов, ~${tokens} tokens.`);
+      console.log(`Папка подключена: ${files.length} файлов, ${bytes} bytes.`);
     } catch (error) {
       console.error(`Ошибка подключения папки: ${error.message}`);
     }

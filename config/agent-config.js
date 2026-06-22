@@ -9,7 +9,6 @@ export const agentConfig = {
   usageFile: "data/usage.json",
   requestLogFile: "data/request-log.json",
   memoryFile: "data/memory.json",
-  tokenizerFile: "deepseek_v3_tokenizer/tokenizer.json",
   storage: {
     format: "json",
     pretty: true,
@@ -17,7 +16,10 @@ export const agentConfig = {
   requestLog: {
     maxPreviewChars: 1500,
   },
-  contextLimitTokens: 1_000_000,
+  payloadFormat: {
+    workflow: "toon",
+    memory: "toon",
+  },
   maxOutputTokens: 384_000,
   deepseek: {
     stream: false,
@@ -44,6 +46,26 @@ export const agentConfig = {
       id: "architect",
       name: "Architect",
       promptFile: "config/architect-system-prompt.md",
+    },
+    {
+      id: "orchestrator",
+      name: "Orchestrator",
+      promptFile: "config/orchestrator-system-prompt.md",
+    },
+    {
+      id: "planner",
+      name: "Planner",
+      promptFile: "config/planner-system-prompt.md",
+    },
+    {
+      id: "executor",
+      name: "Executor",
+      promptFile: "config/executor-system-prompt.md",
+    },
+    {
+      id: "validator",
+      name: "Validator",
+      promptFile: "config/validator-system-prompt.md",
     },
   ],
   files: {

@@ -7,19 +7,13 @@ function preview(text, maxChars = 800) {
 }
 
 export class RequestLogger {
-  constructor({
-    filePath,
-    tokenAccounting,
-    storage = {},
-    maxPreviewChars = 1200,
-  }) {
+  constructor({ filePath, storage = {}, maxPreviewChars = 1200 }) {
     this.store = new JsonStore({
       filePath,
       defaultValue: [],
       format: storage.format,
       pretty: storage.pretty,
     });
-    this.tokenAccounting = tokenAccounting;
     this.maxPreviewChars = maxPreviewChars;
     this.records = [];
   }
@@ -50,10 +44,6 @@ export class RequestLogger {
       label: part.label,
       category: part.category,
       role: part.role,
-      tokens: this.tokenAccounting.estimateMessageTokens({
-        role: part.role,
-        content: part.content,
-      }),
       chars: String(part.content || "").length,
       preview: preview(part.content, this.maxPreviewChars),
     }));
@@ -66,7 +56,6 @@ export class RequestLogger {
     agent,
     messages,
     parts = [],
-    preflight,
     options,
     status,
     usage = null,
@@ -84,7 +73,6 @@ export class RequestLogger {
       agentName: agent?.name || null,
       promptPreview: preview(prompt, 400),
       durationMs,
-      preflight,
       options: options
         ? {
             model: options.model,

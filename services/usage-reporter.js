@@ -7,7 +7,7 @@ export function buildStatusLine(tokenAccounting) {
 
   return [
     `Диалог: ${summary.totalTokens} tokens`,
-    `запросы: ${summary.currentRequestTokens} tokens`,
+    `запросов: ${summary.requests}`,
     `стоимость: ${formatUsd(summary.totalCostUsd)}`,
   ].join(" | ");
 }
@@ -20,19 +20,9 @@ export function buildUsageReport({
   const records = tokenAccounting.getRecords();
   const last = tokenAccounting.getLastRecord();
   const context = contextAssembler.assemble();
-  const currentContext = tokenAccounting.inspectRequest({
-    prompt: "",
-    systemPrompt: context.systemPrompt,
-    historyMessages: context.historyMessages,
-    fileContextMessage: context.fileContextMessage,
-    memoryContextMessage: context.memoryContextMessage,
-    messages: context.messages,
-    parts: context.parts,
-  });
 
   return {
     summary,
-    currentContext,
     strategyLabel: context.strategyLabel,
     historyMessagesInPrompt: context.historyMessages.length,
     last,
@@ -40,18 +30,12 @@ export function buildUsageReport({
   };
 }
 
-export function buildAnswerUsageReport(preflight, lastRecord) {
+export function buildAnswerUsageReport(lastRecord) {
   if (!lastRecord) {
     return null;
   }
 
   return {
-    warning: preflight.isLikelyOverflow
-      ? `Предупреждение: оценка контекста ${preflight.estimatedInputTokens} токенов выше лимита ${preflight.contextLimitTokens}. API может вернуть ошибку переполнения.`
-      : "",
-    userRequestTokens:
-      lastRecord.usage?.currentRequestTokens || preflight.currentRequestTokens,
-    userRequestCostUsd: lastRecord.cost?.currentRequestUsd || 0,
     inputTokens: lastRecord.usage?.inputTokens || 0,
     outputTokens: lastRecord.usage?.outputTokens || 0,
     totalTokens: lastRecord.usage?.totalTokens || 0,

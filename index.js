@@ -9,7 +9,6 @@ import { agentConfig } from "./config/agent-config.js";
 import { AgentRegistry } from "./services/agent-registry.js";
 import { CommandRouter } from "./services/command-router.js";
 import { ContextAssembler } from "./services/context-assembler.js";
-import { DeepSeekTokenizer } from "./services/deepseek-tokenizer.js";
 import { FileContextService } from "./services/file-context.js";
 import { HistoryService } from "./services/history.js";
 import { LlmService } from "./services/llm.js";
@@ -19,11 +18,18 @@ import {
   clearConsole,
   printAgentAnswer,
   printAnswerUsage,
+  printOperationUsage,
   printWelcome,
+  printWorkflowAutoStart,
+  printWorkflowBlocked,
+  printWorkflowStageResult,
+  printWorkflowStatus,
 } from "./services/cli-renderer.js";
 import { loadSystemPrompt } from "./services/prompt-loader.js";
 import { RequestLogger } from "./services/request-logger.js";
 import { TokenAccountingService } from "./services/token-accounting.js";
+import { TaskWorkflowService } from "./services/task-workflow.js";
+import { TaskPolicyService } from "./services/task-policy.js";
 
 dotenv.config({ quiet: true });
 
@@ -36,7 +42,6 @@ const memoryPath = resolve(agentConfig.memoryFile);
 
 async function main() {
   const memoryPrompt = await loadSystemPrompt(memoryPromptPath);
-  const tokenizer = new DeepSeekTokenizer(resolve(agentConfig.tokenizerFile));
 
   const history = new HistoryService(historyPath, agentConfig.storage);
   await history.load();
@@ -45,8 +50,6 @@ async function main() {
     usagePath,
     model: agentConfig.model,
     pricing: agentConfig.pricing,
-    contextLimitTokens: agentConfig.contextLimitTokens,
-    tokenizer,
     storage: agentConfig.storage,
   });
   await tokenAccounting.load();
@@ -54,12 +57,10 @@ async function main() {
   const fileContext = new FileContextService({
     cwd: process.cwd(),
     config: agentConfig.files,
-    tokenAccounting,
   });
 
   const requestLogger = new RequestLogger({
     filePath: requestLogPath,
-    tokenAccounting,
     storage: agentConfig.storage,
     maxPreviewChars: agentConfig.requestLog?.maxPreviewChars,
   });
@@ -80,6 +81,7 @@ async function main() {
     analysisPrompt: memoryPrompt,
     llm,
     storage: agentConfig.storage,
+    payloadFormat: agentConfig.payloadFormat?.memory,
   });
   await memory.load();
 
@@ -96,6 +98,18 @@ async function main() {
     contextProviders: [memory, fileContext],
   });
 
+  const taskPolicy = new TaskPolicyService({
+    memory,
+  });
+
+  const taskWorkflow = new TaskWorkflowService({
+    llm,
+    memory,
+    agentRegistry,
+    taskPolicy,
+    payloadFormat: agentConfig.payloadFormat?.workflow,
+  });
+
   const agent = new AssistantAgent({
     config: agentConfig,
     llm,
@@ -103,6 +117,8 @@ async function main() {
     memory,
     contextAssembler,
     agentRegistry,
+    taskWorkflow,
+    taskPolicy,
   });
 
   const commandRouter = new CommandRouter({
@@ -114,6 +130,7 @@ async function main() {
     contextAssembler,
     agentRegistry,
     requestLogger,
+    taskWorkflow,
     startedAt,
   });
 
@@ -124,7 +141,13 @@ async function main() {
   });
 
   function promptUser() {
-    rl.setPrompt(buildPrompt(tokenAccounting, agentRegistry.getActiveAgent()));
+    rl.setPrompt(
+      buildPrompt(
+        tokenAccounting,
+        agentRegistry.getActiveAgent(),
+        taskWorkflow.getStatus(),
+      ),
+    );
     rl.prompt();
   }
 
@@ -169,19 +192,52 @@ async function main() {
     }
 
     try {
+      console.log("Агент обрабатывает запрос...");
       const result = await agent.chat(command);
+
+      if (result.type === "workflow-blocked") {
+        printWorkflowBlocked();
+        console.log(result.message);
+        promptUser();
+        continue;
+      }
+
+      if (result.type === "workflow-rejected") {
+        printWorkflowBlocked();
+        console.log(`Задача отклонена и не добавлена в активные: ${result.task.title}`);
+        if (result.policyCheck.ruleType) {
+          console.log(`Причина: нарушение ${result.policyCheck.ruleType}.`);
+        }
+        console.log(result.policyCheck.message);
+        promptUser();
+        continue;
+      }
+
+      if (result.type === "workflow-stage") {
+        printWorkflowAutoStart(result.task.title);
+        if (result.workflowNotice) {
+          console.log(result.workflowNotice);
+          console.log("");
+        }
+        printOperationUsage(
+          result.startResult.accountingRecord,
+          "Оркестрация задачи",
+        );
+        printWorkflowStageResult(result.stageResult);
+        printOperationUsage(
+          result.stageResult.accountingRecord,
+          `Этап ${result.stageResult.stage} workflow`,
+        );
+        printWorkflowStatus(result.workflowStatus);
+        promptUser();
+        continue;
+      }
+
       printAgentAnswer(result.answer, agentRegistry.getActiveAgent());
-      printAnswerUsage(result.preflight, tokenAccounting.getLastRecord());
+      printAnswerUsage(tokenAccounting.getLastRecord());
       console.log("");
     } catch (error) {
       console.error(`Ошибка: ${error.message}`);
-      const lastRecord = tokenAccounting.getLastRecord();
-
-      if (lastRecord?.status === "failure") {
-        console.error(
-          `Оценка input перед ошибкой: ${lastRecord.preflight.estimatedInputTokens} токенов из лимита ${lastRecord.preflight.contextLimitTokens}.`,
-        );
-      }
     }
 
     promptUser();

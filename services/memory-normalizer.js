@@ -7,9 +7,30 @@ export const TASK_STATUSES = [
   "отменена",
 ];
 
+export const TASK_STAGES = [
+  "planning",
+  "execution",
+  "validation",
+  "completion",
+];
+
+export const WORKFLOW_STAGE_STATUSES = [
+  "idle",
+  "ready",
+  "awaiting_approval",
+  "completed",
+];
+
+function createDefaultProjectPolicy() {
+  return {
+    invariants: [],
+    constraints: [],
+  };
+}
+
 export function createDefaultMemoryState() {
   return {
-    version: 3,
+    version: 4,
     updatedAt: null,
     workingMemory: {
       currentStage: "",
@@ -21,9 +42,16 @@ export function createDefaultMemoryState() {
       constraints: [],
       openQuestions: [],
       artifacts: [],
+      workflow: {
+        activeTaskId: "",
+        currentStage: "",
+        awaitingApproval: false,
+        updatedAt: "",
+      },
     },
     longTermMemory: {
       memoryDocument: "",
+      projectPolicy: createDefaultProjectPolicy(),
     },
   };
 }
@@ -49,6 +77,53 @@ function slugify(value) {
     .replace(/^-+|-+$/g, "");
 
   return normalized || "task";
+}
+
+function normalizePolicyRuleId(rule, fallbackPrefix, index) {
+  const explicitId = sanitizeString(rule?.id);
+  if (explicitId) {
+    return slugify(explicitId);
+  }
+
+  const title = sanitizeString(rule?.title || rule?.summary);
+  return `${fallbackPrefix}-${slugify(title || String(index + 1))}`;
+}
+
+function normalizePolicyRules(value, fallbackPrefix) {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+
+  const rules = value
+    .map((rule, index) => ({
+      id: normalizePolicyRuleId(rule, fallbackPrefix, index),
+      title: sanitizeString(rule?.title || rule?.summary),
+      summary: sanitizeString(rule?.summary),
+      matchAny: sanitizeList(rule?.matchAny),
+      violationMessage: sanitizeString(rule?.violationMessage),
+    }))
+    .filter((rule) => {
+      return (
+        rule.title ||
+        rule.summary ||
+        rule.matchAny.length > 0 ||
+        rule.violationMessage
+      );
+    });
+
+  const unique = new Map();
+  for (const rule of rules) {
+    unique.set(rule.id, rule);
+  }
+
+  return [...unique.values()];
+}
+
+function normalizeProjectPolicy(value) {
+  return {
+    invariants: normalizePolicyRules(value?.invariants, "invariant"),
+    constraints: normalizePolicyRules(value?.constraints, "constraint"),
+  };
 }
 
 function normalizeTaskStatus(value) {
@@ -83,6 +158,106 @@ function normalizeTaskStatus(value) {
 
 function normalizeTaskArtifacts(value) {
   return sanitizeList(value);
+}
+
+function normalizeStage(value) {
+  const stage = sanitizeString(value).toLowerCase();
+  return TASK_STAGES.includes(stage) ? stage : "";
+}
+
+function normalizeWorkflowStageStatus(value) {
+  const status = sanitizeString(value).toLowerCase();
+  return WORKFLOW_STAGE_STATUSES.includes(status) ? status : "idle";
+}
+
+function normalizeStageReport(report, stage) {
+  if (!report || typeof report !== "object") {
+    return null;
+  }
+
+  const normalized = {
+    stage,
+    summary: sanitizeString(report.summary),
+    result: sanitizeString(report.result),
+    completedAt: sanitizeString(report.completedAt),
+    artifacts: sanitizeList(report.artifacts),
+  };
+
+  if (stage === "planning") {
+    normalized.executionPrompt = sanitizeString(report.executionPrompt);
+    normalized.validationCriteria = sanitizeList(report.validationCriteria);
+    normalized.expectedArtifacts = sanitizeList(report.expectedArtifacts);
+  }
+
+  if (stage === "execution") {
+    normalized.usedTools = sanitizeList(report.usedTools);
+    normalized.openQuestions = sanitizeList(report.openQuestions);
+    normalized.deliverables = Array.isArray(report.deliverables)
+      ? report.deliverables
+          .map((item) => ({
+            name: sanitizeString(item?.name),
+            content: sanitizeString(item?.content),
+          }))
+          .filter((item) => item.name || item.content)
+      : [];
+  }
+
+  if (stage === "validation") {
+    normalized.passed = Boolean(report.passed);
+    normalized.issues = sanitizeList(report.issues);
+    normalized.recommendedNextStage = normalizeStage(
+      report.recommendedNextStage,
+    );
+  }
+
+  return normalized;
+}
+
+function createDefaultTaskWorkflow() {
+  return {
+    stage: "",
+    stageStatus: "idle",
+    objective: "",
+    successDefinition: "",
+    executionPrompt: "",
+    validationCriteria: [],
+    expectedArtifacts: [],
+    reports: {
+      planning: null,
+      execution: null,
+      validation: null,
+    },
+    updatedAt: "",
+  };
+}
+
+function normalizeTaskWorkflow(value) {
+  const defaults = createDefaultTaskWorkflow();
+
+  return {
+    stage: normalizeStage(value?.stage),
+    stageStatus: normalizeWorkflowStageStatus(value?.stageStatus),
+    objective: sanitizeString(value?.objective),
+    successDefinition: sanitizeString(value?.successDefinition),
+    executionPrompt: sanitizeString(value?.executionPrompt),
+    validationCriteria: sanitizeList(value?.validationCriteria),
+    expectedArtifacts: sanitizeList(value?.expectedArtifacts),
+    reports: {
+      planning: normalizeStageReport(value?.reports?.planning, "planning"),
+      execution: normalizeStageReport(value?.reports?.execution, "execution"),
+      validation: normalizeStageReport(value?.reports?.validation, "validation"),
+    },
+    updatedAt: sanitizeString(value?.updatedAt || defaults.updatedAt),
+  };
+}
+
+function normalizeWorkingWorkflow(value) {
+  return {
+    activeTaskId: sanitizeString(value?.activeTaskId),
+    currentStage: normalizeStage(value?.currentStage),
+    awaitingApproval: Boolean(value?.awaitingApproval),
+    updatedAt: sanitizeString(value?.updatedAt),
+  };
 }
 
 function buildTaskId(item, title) {
@@ -121,6 +296,7 @@ export function normalizeAgentTasks(value) {
       sourceMessage,
       updatedAt,
       artifacts,
+      workflow: normalizeTaskWorkflow(item?.workflow),
     });
   }
 
@@ -146,95 +322,6 @@ export function normalizeProjectValue(value) {
   return null;
 }
 
-export function normalizeLegacyProjectContext(projectContext, longTermMemory) {
-  const normalized = {};
-  const source =
-    projectContext &&
-    typeof projectContext === "object" &&
-    !Array.isArray(projectContext)
-      ? projectContext
-      : {};
-
-  for (const [key, value] of Object.entries(source)) {
-    const sanitizedKey = sanitizeString(key);
-    const sanitizedValue = normalizeProjectValue(value);
-
-    if (sanitizedKey && sanitizedValue !== null) {
-      normalized[sanitizedKey] = sanitizedValue;
-    }
-  }
-
-  const legacyKeys = [
-    "stack",
-    "equipment",
-    "protocols",
-    "constraints",
-    "implementationPlan",
-    "implementationStatus",
-  ];
-
-  for (const key of legacyKeys) {
-    const value = normalizeProjectValue(longTermMemory?.[key]);
-
-    if (!(key in normalized) && value !== null) {
-      normalized[key] = value;
-    }
-  }
-
-  return normalized;
-}
-
-export function migrateLegacyLongTermDocument(longTermMemory) {
-  if (!longTermMemory || typeof longTermMemory !== "object") {
-    return "";
-  }
-
-  const sections = [];
-  const profile = sanitizeList(longTermMemory.profile);
-  const preferences = sanitizeList(longTermMemory.preferences);
-  const decisions = sanitizeList(longTermMemory.decisions);
-  const knowledge = sanitizeList(longTermMemory.knowledge);
-  const projectContext = normalizeLegacyProjectContext(
-    longTermMemory.projectContext,
-    longTermMemory,
-  );
-
-  if (profile.length > 0) {
-    sections.push(["## Пользователь", ...profile].join("\n"));
-  }
-
-  if (preferences.length > 0) {
-    sections.push(["## Предпочтения", ...preferences].join("\n"));
-  }
-
-  if (Object.keys(projectContext).length > 0) {
-    sections.push(
-      [
-        "## Проектный контекст",
-        ...Object.entries(projectContext).map(([key, value]) => {
-          const rendered = Array.isArray(value) ? value.join("; ") : value;
-          return `${key}: ${rendered}`;
-        }),
-      ].join("\n"),
-    );
-  }
-
-  if (decisions.length > 0) {
-    sections.push(["## Решения", ...decisions].join("\n"));
-  }
-
-  if (knowledge.length > 0) {
-    sections.push(["## Знания", ...knowledge].join("\n"));
-  }
-
-  return sections.join("\n\n");
-}
-
-export function buildLongTermDocument(longTermMemory) {
-  const document = sanitizeString(longTermMemory?.memoryDocument);
-  return document || migrateLegacyLongTermDocument(longTermMemory);
-}
-
 export function normalizeMemoryState(state) {
   const defaults = createDefaultMemoryState();
 
@@ -251,9 +338,11 @@ export function normalizeMemoryState(state) {
       constraints: sanitizeList(state?.workingMemory?.constraints),
       openQuestions: sanitizeList(state?.workingMemory?.openQuestions),
       artifacts: sanitizeList(state?.workingMemory?.artifacts),
+      workflow: normalizeWorkingWorkflow(state?.workingMemory?.workflow),
     },
     longTermMemory: {
-      memoryDocument: buildLongTermDocument(state?.longTermMemory),
+      memoryDocument: sanitizeString(state?.longTermMemory?.memoryDocument),
+      projectPolicy: normalizeProjectPolicy(state?.longTermMemory?.projectPolicy),
     },
   };
 }
@@ -270,9 +359,11 @@ export function normalizeMemoryAnalysis(parsed) {
       constraints: sanitizeList(parsed?.workingMemory?.constraints),
       openQuestions: sanitizeList(parsed?.workingMemory?.openQuestions),
       artifacts: sanitizeList(parsed?.workingMemory?.artifacts),
+      workflow: normalizeWorkingWorkflow(parsed?.workingMemory?.workflow),
     },
     longTermMemory: {
       memoryDocument: sanitizeString(parsed?.longTermMemory?.memoryDocument),
+      projectPolicy: normalizeProjectPolicy(parsed?.longTermMemory?.projectPolicy),
     },
   };
 }
@@ -290,7 +381,10 @@ export function hasMemoryState(state) {
       workingMemory.constraints.length ||
       workingMemory.openQuestions.length ||
       workingMemory.artifacts.length ||
-      longTermMemory.memoryDocument,
+      workingMemory.workflow.activeTaskId ||
+      longTermMemory.memoryDocument ||
+      longTermMemory.projectPolicy.invariants.length ||
+      longTermMemory.projectPolicy.constraints.length,
   );
 }
 
@@ -307,11 +401,34 @@ export function getMemoryStats(state) {
       working.agentTasks.length +
       working.constraints.length +
       working.openQuestions.length +
-      working.artifacts.length,
-    longTermItems: Number(Boolean(longTerm.memoryDocument)),
+      working.artifacts.length +
+      Number(Boolean(working.workflow.activeTaskId)),
+    longTermItems:
+      Number(Boolean(longTerm.memoryDocument)) +
+      longTerm.projectPolicy.invariants.length +
+      longTerm.projectPolicy.constraints.length,
     hasTaskSummary: Boolean(working.taskSummary),
     updatedAt: state.updatedAt,
   };
+}
+
+function formatPolicyRules(title, rules) {
+  if (!rules || rules.length === 0) {
+    return `${title}: -`;
+  }
+
+  return [
+    `${title}:`,
+    ...rules.map((rule) => {
+      const matchers = rule.matchAny.length
+        ? ` | match: ${rule.matchAny.join("; ")}`
+        : "";
+      const message = rule.violationMessage
+        ? ` | message: ${rule.violationMessage}`
+        : "";
+      return `- ${rule.id} | ${rule.title || rule.summary || "-"}${matchers}${message}`;
+    }),
+  ].join("\n");
 }
 
 export function formatMemoryList(title, items) {
@@ -332,7 +449,10 @@ export function formatMemoryAgentTasks(agentTasks) {
     ...agentTasks.map((item) => {
       const source = item.sourceMessage ? ` | source: ${item.sourceMessage}` : "";
       const result = item.result ? ` | result: ${item.result}` : "";
-      return `- ${item.id} | ${item.title} | status: ${item.status || "-"}${source}${result}`;
+      const workflow = item.workflow?.stage
+        ? ` | workflow: ${item.workflow.stage}/${item.workflow.stageStatus}`
+        : "";
+      return `- ${item.id} | ${item.title} | status: ${item.status || "-"}${workflow}${source}${result}`;
     }),
   ].join("\n");
 }
@@ -422,6 +542,11 @@ function buildOpenTasksBlock(agentTasks) {
 function buildGlobalConstraintsBlock(state, sections) {
   const values = [
     ...sanitizeList(state?.workingMemory?.constraints),
+    ...sanitizeList(
+      state?.longTermMemory?.projectPolicy?.constraints.flatMap((rule) => {
+        return [rule.title, rule.summary].filter(Boolean);
+      }),
+    ),
     ...sanitizeString(buildLongTermConstraintsBlock(sections))
       .split(/\r?\n/)
       .map((line) => line.replace(/^[-*]\s*/, "").trim())
@@ -438,12 +563,35 @@ function buildWorkingStateBlock(workingMemory) {
     `taskSummary: ${workingMemory.taskSummary || "-"}`,
     `currentTask: ${workingMemory.currentTask || "-"}`,
     `taskStatus: ${workingMemory.taskStatus || "-"}`,
+    `workflowActiveTaskId: ${workingMemory.workflow?.activeTaskId || "-"}`,
+    `workflowCurrentStage: ${workingMemory.workflow?.currentStage || "-"}`,
+    `workflowAwaitingApproval: ${String(Boolean(workingMemory.workflow?.awaitingApproval))}`,
     formatMemoryList("Used tools", workingMemory.usedTools),
     formatMemoryList("Open questions", workingMemory.openQuestions),
     formatMemoryList("Artifacts", workingMemory.artifacts),
   ];
 
   return sections.join("\n");
+}
+
+function buildProjectPolicyBlock(projectPolicy) {
+  const invariants = formatPolicyRules(
+    "Project invariants",
+    projectPolicy?.invariants,
+  );
+  const constraints = formatPolicyRules(
+    "Project constraints",
+    projectPolicy?.constraints,
+  );
+
+  if (
+    invariants === "Project invariants: -" &&
+    constraints === "Project constraints: -"
+  ) {
+    return "";
+  }
+
+  return [invariants, constraints].join("\n");
 }
 
 export function buildMemoryContextMessages(state) {
@@ -457,6 +605,7 @@ export function buildMemoryContextMessages(state) {
   const openTasks = buildOpenTasksBlock(workingMemory.agentTasks);
   const globalConstraints = buildGlobalConstraintsBlock(state, parsedSections);
   const workingState = buildWorkingStateBlock(workingMemory);
+  const projectPolicy = buildProjectPolicyBlock(longTermMemory.projectPolicy);
   const messages = [];
 
   if (projectMemory) {
@@ -490,6 +639,18 @@ export function buildMemoryContextMessages(state) {
         "",
         "## Global Constraints",
         globalConstraints,
+      ].join("\n"),
+    });
+  }
+
+  if (projectPolicy) {
+    messages.push({
+      role: "system",
+      content: [
+        "Structured project policy. Invariants are hard rules. Constraints are stable restrictions that must be respected.",
+        "",
+        "## Project Policy",
+        projectPolicy,
       ].join("\n"),
     });
   }

@@ -6,8 +6,6 @@ export class TokenAccountingService {
     usagePath,
     model,
     pricing,
-    contextLimitTokens,
-    tokenizer,
     storage = {},
   }) {
     this.store = new JsonStore({
@@ -18,8 +16,6 @@ export class TokenAccountingService {
     });
     this.model = model;
     this.pricing = pricing;
-    this.contextLimitTokens = contextLimitTokens;
-    this.tokenizer = tokenizer;
     this.records = [];
   }
 
@@ -30,176 +26,13 @@ export class TokenAccountingService {
     });
   }
 
-  inspectRequest({
-    prompt,
-    systemPrompt,
-    historyMessages,
-    fileContextMessage,
-    memoryContextMessage,
-    messages,
-    parts = [],
-  }) {
-    const currentRequestTokens = this.estimateTextTokens(prompt);
-    const partMap = this.summarizeParts(parts);
-    const systemPromptTokens =
-      partMap.systemPromptTokens ||
-      this.estimateMessageTokens({
-        role: "system",
-        content: systemPrompt,
-      });
-    const historyTokens =
-      partMap.historyTokens || this.estimateMessagesTokens(historyMessages);
-    const fileContextTokens =
-      partMap.fileContextTokens ||
-      (fileContextMessage ? this.estimateMessageTokens(fileContextMessage) : 0);
-    const memoryContextTokens =
-      partMap.memoryContextTokens ||
-      (memoryContextMessage
-        ? this.estimateMessageTokens(memoryContextMessage)
-        : 0);
-    const estimatedInputTokens = this.estimateMessagesTokens(messages, {
-      addGenerationPrompt: true,
-    });
-
-    return {
-      currentRequestTokens,
-      historyTokens,
-      fileContextTokens,
-      memoryContextTokens,
-      systemPromptTokens,
-      estimatedInputTokens,
-      contextLimitTokens: this.contextLimitTokens,
-      estimatedTokensBeforeOverflow: Math.max(
-        this.contextLimitTokens - estimatedInputTokens,
-        0,
-      ),
-      isLikelyOverflow: estimatedInputTokens > this.contextLimitTokens,
-    };
+  async save() {
+    await this.store.save(this.records);
   }
 
-  inspectMessages({
-    prompt = "",
-    messages = [],
-    parts = {},
-  }) {
-    const estimatedInputTokens = this.estimateMessagesTokens(messages, {
-      addGenerationPrompt: true,
-    });
-
-    return {
-      currentRequestTokens: parts.currentRequestTokens ?? this.estimateTextTokens(prompt),
-      historyTokens: parts.historyTokens ?? 0,
-      fileContextTokens: parts.fileContextTokens ?? 0,
-      memoryContextTokens: parts.memoryContextTokens ?? 0,
-      systemPromptTokens: parts.systemPromptTokens ?? 0,
-      estimatedInputTokens,
-      contextLimitTokens: this.contextLimitTokens,
-      estimatedTokensBeforeOverflow: Math.max(
-        this.contextLimitTokens - estimatedInputTokens,
-        0,
-      ),
-      isLikelyOverflow: estimatedInputTokens > this.contextLimitTokens,
-    };
-  }
-
-  async recordSuccess({ model, prompt, responseText, usage, preflight, agent }) {
-    const normalizedUsage = this.normalizeUsage(usage);
-    const responseEstimate = this.estimateTextTokens(responseText);
-    const outputTokens = normalizedUsage.outputTokens || responseEstimate;
-    const inputTokens =
-      normalizedUsage.inputTokens || preflight.estimatedInputTokens;
-    const totalTokens =
-      normalizedUsage.totalTokens || inputTokens + outputTokens;
-    const cachedInputTokens = normalizedUsage.cachedInputTokens || 0;
-    const cost = this.calculateCost({
-      model,
-      inputTokens,
-      outputTokens,
-      cachedInputTokens,
-    });
-    const currentRequestTokens = this.distributeActualInputTokens({
-      actualInputTokens: inputTokens,
-      preflight,
-      part: "current",
-    });
-    const historyTokens = this.distributeActualInputTokens({
-      actualInputTokens: inputTokens,
-      preflight,
-      part: "history",
-    });
-    const fileContextTokens = this.distributeActualInputTokens({
-      actualInputTokens: inputTokens,
-      preflight,
-      part: "files",
-    });
-    const systemPromptTokens = this.distributeActualInputTokens({
-      actualInputTokens: inputTokens,
-      preflight,
-      part: "system",
-    });
-    const memoryContextTokens = this.distributeActualInputTokens({
-      actualInputTokens: inputTokens,
-      preflight,
-      part: "memory",
-    });
-
-    const record = {
-      id: randomUUID(),
-      timestamp: new Date().toISOString(),
-      model,
-      agentId: agent?.id || null,
-      agentName: agent?.name || null,
-      status: "success",
-      promptPreview: this.preview(prompt),
-      preflight,
-      usage: {
-        source: normalizedUsage.hasActualUsage ? "api" : "estimate",
-        inputTokens,
-        outputTokens,
-        totalTokens,
-        cachedInputTokens,
-        currentRequestTokens,
-        historyTokens,
-        fileContextTokens,
-        memoryContextTokens,
-        systemPromptTokens,
-      },
-      cost: {
-        ...cost,
-        currentRequestUsd: this.distributeInputCost({
-          cost,
-          inputTokens,
-          partTokens: currentRequestTokens,
-        }),
-      },
-    };
-
-    this.records.push(record);
+  async clear() {
+    this.records = [];
     await this.save();
-    return record;
-  }
-
-  async recordFailure({ model, prompt, preflight, error, agent }) {
-    const record = {
-      id: randomUUID(),
-      timestamp: new Date().toISOString(),
-      model,
-      agentId: agent?.id || null,
-      agentName: agent?.name || null,
-      status: "failure",
-      promptPreview: this.preview(prompt),
-      preflight,
-      error: {
-        name: error.name,
-        message: error.message,
-        status: error.status || error.code || null,
-      },
-      cost: this.emptyCost(model),
-    };
-
-    this.records.push(record);
-    await this.save();
-    return record;
   }
 
   getSummary() {
@@ -217,9 +50,7 @@ export class TokenAccountingService {
         summary.outputTokens += record.usage?.outputTokens || 0;
         summary.totalTokens += record.usage?.totalTokens || 0;
         summary.cachedInputTokens += record.usage?.cachedInputTokens || 0;
-        summary.currentRequestTokens += record.usage?.currentRequestTokens || 0;
         summary.totalCostUsd += record.cost?.totalUsd || 0;
-        summary.currentRequestCostUsd += record.cost?.currentRequestUsd || 0;
 
         return summary;
       },
@@ -231,9 +62,7 @@ export class TokenAccountingService {
         outputTokens: 0,
         totalTokens: 0,
         cachedInputTokens: 0,
-        currentRequestTokens: 0,
         totalCostUsd: 0,
-        currentRequestCostUsd: 0,
       },
     );
   }
@@ -248,52 +77,6 @@ export class TokenAccountingService {
 
   getPricingFor(model = this.model) {
     return this.pricing[model] || null;
-  }
-
-  async save() {
-    await this.store.save(this.records);
-  }
-
-  summarizeParts(parts = []) {
-    return (parts || []).reduce(
-      (summary, part) => {
-        const tokens = this.estimateMessageTokens({
-          role: part.role,
-          content: part.content,
-        });
-
-        if (part.category === "system_prompt") {
-          summary.systemPromptTokens += tokens;
-        } else if (part.category === "history") {
-          summary.historyTokens += tokens;
-        } else if (part.category === "file_context") {
-          summary.fileContextTokens += tokens;
-        } else if (
-          [
-            "memory_context",
-            "project_memory",
-            "open_tasks",
-            "global_constraints",
-            "working_memory",
-          ].includes(part.category)
-        ) {
-          summary.memoryContextTokens += tokens;
-        }
-
-        return summary;
-      },
-      {
-        systemPromptTokens: 0,
-        historyTokens: 0,
-        fileContextTokens: 0,
-        memoryContextTokens: 0,
-      },
-    );
-  }
-
-  async clear() {
-    this.records = [];
-    await this.save();
   }
 
   normalizeUsage(usage) {
@@ -360,69 +143,58 @@ export class TokenAccountingService {
     };
   }
 
-  estimateMessagesTokens(messages, { addGenerationPrompt = false } = {}) {
-    if (this.tokenizer) {
-      return this.tokenizer.countMessages(messages, {
-        addGenerationPrompt,
-      });
-    }
+  async recordSuccess({ model, prompt, usage, agent }) {
+    const normalizedUsage = this.normalizeUsage(usage);
+    const cost = this.calculateCost({
+      model,
+      inputTokens: normalizedUsage.inputTokens,
+      outputTokens: normalizedUsage.outputTokens,
+      cachedInputTokens: normalizedUsage.cachedInputTokens,
+    });
 
-    return messages.reduce((total, message) => {
-      return total + this.estimateMessageTokens(message);
-    }, 0);
-  }
-
-  estimateMessageTokens(message) {
-    if (this.tokenizer) {
-      return this.tokenizer.countMessage(message);
-    }
-
-    return (
-      this.estimateTextTokens(message.role) +
-      this.estimateTextTokens(message.content)
-    );
-  }
-
-  estimateTextTokens(text = "") {
-    if (this.tokenizer) {
-      return this.tokenizer.count(text);
-    }
-
-    const normalized = String(text).trim();
-
-    if (!normalized) {
-      return 0;
-    }
-
-    const words = normalized.match(/[\p{L}\p{N}_]+|[^\s\p{L}\p{N}_]/gu) || [];
-    return Math.max(1, Math.ceil(words.length / 0.75));
-  }
-
-  distributeActualInputTokens({ actualInputTokens, preflight, part }) {
-    if (!actualInputTokens || !preflight.estimatedInputTokens) {
-      return 0;
-    }
-
-    const parts = {
-      current: preflight.currentRequestTokens,
-      history: preflight.historyTokens,
-      files: preflight.fileContextTokens || 0,
-      memory: preflight.memoryContextTokens || 0,
-      system: preflight.systemPromptTokens,
+    const record = {
+      id: randomUUID(),
+      timestamp: new Date().toISOString(),
+      model,
+      agentId: agent?.id || null,
+      agentName: agent?.name || null,
+      status: "success",
+      promptPreview: this.preview(prompt),
+      usage: {
+        source: normalizedUsage.hasActualUsage ? "api" : "missing",
+        inputTokens: normalizedUsage.inputTokens,
+        outputTokens: normalizedUsage.outputTokens,
+        totalTokens: normalizedUsage.totalTokens,
+        cachedInputTokens: normalizedUsage.cachedInputTokens,
+      },
+      cost,
     };
 
-    return Math.round(
-      (actualInputTokens * parts[part]) / preflight.estimatedInputTokens,
-    );
+    this.records.push(record);
+    await this.save();
+    return record;
   }
 
-  distributeInputCost({ cost, inputTokens, partTokens }) {
-    if (!inputTokens || !partTokens) {
-      return 0;
-    }
+  async recordFailure({ model, prompt, error, agent }) {
+    const record = {
+      id: randomUUID(),
+      timestamp: new Date().toISOString(),
+      model,
+      agentId: agent?.id || null,
+      agentName: agent?.name || null,
+      status: "failure",
+      promptPreview: this.preview(prompt),
+      error: {
+        name: error.name,
+        message: error.message,
+        status: error.status || error.code || null,
+      },
+      cost: this.emptyCost(model),
+    };
 
-    const inputCost = (cost.inputUsd || 0) + (cost.cachedInputUsd || 0);
-    return (inputCost * partTokens) / inputTokens;
+    this.records.push(record);
+    await this.save();
+    return record;
   }
 
   preview(text) {

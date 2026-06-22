@@ -10,10 +10,9 @@ const SKIPPED_DIRECTORIES = new Set([
 ]);
 
 export class FileContextService {
-  constructor({ cwd, config, tokenAccounting }) {
+  constructor({ cwd, config }) {
     this.cwd = cwd;
     this.config = config;
-    this.tokenAccounting = tokenAccounting;
     this.files = [];
   }
 
@@ -70,7 +69,7 @@ export class FileContextService {
       "",
       ...this.files.map((file) => {
         return [
-          `--- FILE: ${file.relativePath} (${file.bytes} bytes, ~${file.estimatedTokens} tokens) ---`,
+          `--- FILE: ${file.relativePath} (${file.bytes} bytes) ---`,
           file.content,
           `--- END FILE: ${file.relativePath} ---`,
         ].join("\n");
@@ -88,13 +87,11 @@ export class FileContextService {
       (stats, file) => {
         stats.files += 1;
         stats.bytes += file.bytes;
-        stats.estimatedTokens += file.estimatedTokens;
         return stats;
       },
       {
         files: 0,
         bytes: 0,
-        estimatedTokens: 0,
       },
     );
   }
@@ -164,7 +161,6 @@ export class FileContextService {
       path,
       relativePath: relative(this.cwd, path) || basename(path),
       bytes: fileStat.size,
-      estimatedTokens: this.tokenAccounting.estimateTextTokens(content),
       content,
     };
   }
