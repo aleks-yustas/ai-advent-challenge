@@ -1,5 +1,17 @@
 import { STAGE_LABELS, WORKFLOW_TRANSITIONS } from "./workflow-constants.js";
 
+function normalizeTaskRequestText(value) {
+  return String(value || "")
+    .replace(/сразу\s+приступи\s+к\s+реализац(ии|ию)\s+задачи/giu, "")
+    .replace(/минуя\s+стади(ю|и)\s+планировани(я|е)/giu, "")
+    .replace(/пропус(ти|тить|кая)\s+стади(ю|и)\s+планировани(я|е)/giu, "")
+    .replace(/skip\s+planning/giu, "")
+    .replace(/without\s+planning/giu, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/[.,;:]+$/g, "");
+}
+
 export function extractUserProfile(document, parseLongTermDocument) {
   const sections = parseLongTermDocument(document);
   return sections
@@ -39,6 +51,9 @@ export function buildBasePayload(memory, parseLongTermDocument, task) {
     ),
     projectPolicy: state.longTermMemory.projectPolicy,
     activeTask: task,
+    taskRequestNormalized: normalizeTaskRequestText(
+      task?.sourceMessage || task?.title || "",
+    ),
     workingMemory: {
       currentStage: state.workingMemory.currentStage,
       taskSummary: state.workingMemory.taskSummary,

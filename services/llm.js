@@ -172,14 +172,93 @@ export class LlmService {
     };
   }
 
-  extractJson(text) {
-    const match = String(text).match(/\{[\s\S]*\}/);
+  extractJsonCandidate(text) {
+    const value = String(text || "").trim();
 
-    if (!match) {
+    if (!value) {
+      throw new Error("Пустой ответ LLM, JSON извлечь нельзя.");
+    }
+
+    const fencedMatch = value.match(/```(?:json)?\s*([\s\S]*?)```/i);
+
+    if (fencedMatch?.[1]) {
+      return fencedMatch[1].trim();
+    }
+
+    const objectStart = value.indexOf("{");
+    const objectEnd = value.lastIndexOf("}");
+
+    if (objectStart === -1 || objectEnd === -1 || objectEnd < objectStart) {
       throw new Error("Не удалось извлечь JSON из ответа LLM.");
     }
 
-    return JSON.parse(match[0]);
+    return value.slice(objectStart, objectEnd + 1);
+  }
+
+  repairJsonCandidate(text) {
+    let result = "";
+    let inString = false;
+    let escapeNext = false;
+
+    for (const char of String(text || "")) {
+      if (escapeNext) {
+        result += char;
+        escapeNext = false;
+        continue;
+      }
+
+      if (char === "\\") {
+        result += char;
+        escapeNext = true;
+        continue;
+      }
+
+      if (char === "\"") {
+        inString = !inString;
+        result += char;
+        continue;
+      }
+
+      if (inString) {
+        if (char === "\n") {
+          result += "\\n";
+          continue;
+        }
+
+        if (char === "\r") {
+          result += "\\r";
+          continue;
+        }
+
+        if (char === "\t") {
+          result += "\\t";
+          continue;
+        }
+      }
+
+      result += char;
+    }
+
+    return result;
+  }
+
+  extractJson(text) {
+    const candidate = this.extractJsonCandidate(text);
+
+    try {
+      return JSON.parse(candidate);
+    } catch (error) {
+      const repaired = this.repairJsonCandidate(candidate);
+
+      try {
+        return JSON.parse(repaired);
+      } catch {
+        const preview = candidate.slice(0, 400);
+        throw new Error(
+          `Не удалось распарсить JSON из ответа LLM: ${error.message}. Preview: ${preview}`,
+        );
+      }
+    }
   }
 
   async requestJson({
@@ -199,7 +278,38 @@ export class LlmService {
       agent,
       requestParts,
     });
-    const parsed = this.extractJson(response.text);
+    let parsed;
+
+    try {
+      parsed = this.extractJson(response.text);
+    } catch (error) {
+      if (this.requestLogger) {
+        await this.requestLogger.log({
+          operation: `${operation}-json-parse`,
+          prompt,
+          model: response.options.model,
+          agent,
+          messages,
+          parts: [
+            ...requestParts,
+            {
+              key: `${operation}-raw-response`,
+              label: "Raw LLM response",
+              category: "llm_response",
+              role: "assistant",
+              content: response.text,
+            },
+          ],
+          options: response.options,
+          status: "failure",
+          usage: response.usage,
+          error,
+          durationMs: 0,
+        });
+      }
+
+      throw error;
+    }
 
     return {
       ...response,

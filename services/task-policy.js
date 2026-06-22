@@ -14,6 +14,25 @@ function buildTaskCorpus({ userPrompt, task }) {
     .join("\n");
 }
 
+function ruleNeedsDependencySignal(rule) {
+  const text = [
+    normalizeText(rule?.id),
+    normalizeText(rule?.title),
+    normalizeText(rule?.summary),
+    normalizeText(rule?.violationMessage),
+  ].join("\n");
+
+  return /(python|stdlib|standard library|external|dependency|package|pipyaml)/.test(
+    text,
+  );
+}
+
+function corpusHasDependencySignal(corpus) {
+  return /(pip install|poetry add|requirements\.txt|зависим|внешн(ий|ие)\s+пакет|пакет python|pyyaml|stdlib|standard library|site-packages)/.test(
+    corpus,
+  );
+}
+
 export class TaskPolicyService {
   constructor({ memory }) {
     this.memory = memory;
@@ -21,6 +40,10 @@ export class TaskPolicyService {
 
   findMatchedRule(rules, corpus) {
     return (rules || []).find((rule) => {
+      if (ruleNeedsDependencySignal(rule) && !corpusHasDependencySignal(corpus)) {
+        return false;
+      }
+
       return (rule.matchAny || []).some((term) => {
         return corpus.includes(normalizeText(term));
       });

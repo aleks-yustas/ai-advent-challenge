@@ -59,7 +59,11 @@ export class FileContextService {
     return this.files.length > 0;
   }
 
-  getContextMessage() {
+  getContextMessage(options = {}) {
+    if (options.includeFiles === false) {
+      return null;
+    }
+
     if (!this.hasFiles()) {
       return null;
     }

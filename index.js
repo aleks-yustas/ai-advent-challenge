@@ -12,6 +12,7 @@ import { ContextAssembler } from "./services/context-assembler.js";
 import { FileContextService } from "./services/file-context.js";
 import { HistoryService } from "./services/history.js";
 import { LlmService } from "./services/llm.js";
+import { LlmRouterService } from "./services/llm-router.js";
 import { MemoryService } from "./services/memory.js";
 import {
   buildPrompt,
@@ -22,6 +23,8 @@ import {
   printWelcome,
   printWorkflowAutoStart,
   printWorkflowBlocked,
+  printWorkflowProgress,
+  printWorkflowRejected,
   printWorkflowStageResult,
   printWorkflowStatus,
 } from "./services/cli-renderer.js";
@@ -35,13 +38,26 @@ dotenv.config({ quiet: true });
 
 const startedAt = new Date();
 const memoryPromptPath = resolve(agentConfig.memoryPromptFile);
+const intentRouterPromptPath = resolve(agentConfig.intentRouterPromptFile);
+const contextSelectorPromptPath = resolve(
+  agentConfig.contextSelectorPromptFile,
+);
+const taskExtractorPromptPath = resolve(agentConfig.taskExtractorPromptFile);
 const historyPath = resolve(agentConfig.historyFile);
 const usagePath = resolve(agentConfig.usageFile);
 const requestLogPath = resolve(agentConfig.requestLogFile);
 const memoryPath = resolve(agentConfig.memoryFile);
 
 async function main() {
+  const workflowStatusReporter = (title, detail = "") => {
+    printWorkflowProgress(title, detail);
+  };
   const memoryPrompt = await loadSystemPrompt(memoryPromptPath);
+  const intentRouterPrompt = await loadSystemPrompt(intentRouterPromptPath);
+  const contextSelectorPrompt = await loadSystemPrompt(
+    contextSelectorPromptPath,
+  );
+  const taskExtractorPrompt = await loadSystemPrompt(taskExtractorPromptPath);
 
   const history = new HistoryService(historyPath, agentConfig.storage);
   await history.load();
@@ -108,6 +124,16 @@ async function main() {
     agentRegistry,
     taskPolicy,
     payloadFormat: agentConfig.payloadFormat?.workflow,
+    statusReporter: workflowStatusReporter,
+  });
+
+  const llmRouter = new LlmRouterService({
+    llm,
+    intentPrompt: intentRouterPrompt,
+    contextSelectorPrompt,
+    taskExtractorPrompt,
+    memory,
+    fileContext,
   });
 
   const agent = new AssistantAgent({
@@ -119,6 +145,8 @@ async function main() {
     agentRegistry,
     taskWorkflow,
     taskPolicy,
+    llmRouter,
+    statusReporter: workflowStatusReporter,
   });
 
   const commandRouter = new CommandRouter({
@@ -203,12 +231,16 @@ async function main() {
       }
 
       if (result.type === "workflow-rejected") {
-        printWorkflowBlocked();
-        console.log(`Задача отклонена и не добавлена в активные: ${result.task.title}`);
-        if (result.policyCheck.ruleType) {
-          console.log(`Причина: нарушение ${result.policyCheck.ruleType}.`);
-        }
-        console.log(result.policyCheck.message);
+        printWorkflowRejected(result);
+        promptUser();
+        continue;
+      }
+
+      if (result.type === "workflow-routing-error") {
+        console.log("");
+        console.log("=== Workflow Routing Error ===");
+        console.log(result.message);
+        console.log("");
         promptUser();
         continue;
       }
@@ -227,6 +259,27 @@ async function main() {
         printOperationUsage(
           result.stageResult.accountingRecord,
           `Этап ${result.stageResult.stage} workflow`,
+        );
+        printWorkflowStatus(result.workflowStatus);
+        promptUser();
+        continue;
+      }
+
+      if (result.type === "memory-updated") {
+        printAgentAnswer(result.answer, agentRegistry.getActiveAgent());
+        promptUser();
+        continue;
+      }
+
+      if (result.type === "workflow-start-pending") {
+        printWorkflowAutoStart(result.task.title);
+        if (result.workflowNotice) {
+          console.log(result.workflowNotice);
+          console.log("");
+        }
+        printOperationUsage(
+          result.startResult.accountingRecord,
+          "Оркестрация задачи",
         );
         printWorkflowStatus(result.workflowStatus);
         promptUser();

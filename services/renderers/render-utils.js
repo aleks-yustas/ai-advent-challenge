@@ -46,9 +46,11 @@ function buildWorkflowPromptLabel(workflowStatus = null) {
   }
 
   const stage = workflowStatus.workflow.currentStage || "-";
-  const waiting = workflowStatus.workflow.awaitingApproval
-    ? "ожидает /workflow approve"
-    : "готов к /workflow run";
+  const waiting = workflowStatus.workflow.awaitingStageStartApproval
+    ? "ожидает /workflow approve для старта стадии"
+    : workflowStatus.workflow.awaitingApproval
+      ? "ожидает /workflow approve"
+      : "готов к /workflow run";
 
   return `workflow: ${stage} | ${waiting}`;
 }

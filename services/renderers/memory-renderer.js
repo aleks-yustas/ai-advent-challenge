@@ -46,6 +46,9 @@ export function printMemory(memory) {
   console.log(
     `${fieldLabel("Workflow awaiting approval:")} ${String(Boolean(state.workingMemory.workflow?.awaitingApproval))}`,
   );
+  console.log(
+    `${fieldLabel("Workflow awaiting stage start approval:")} ${String(Boolean(state.workingMemory.workflow?.awaitingStageStartApproval))}`,
+  );
   console.log("");
   console.log(fieldLabel("Long-term memory:"));
   console.log(state.longTermMemory.memoryDocument || "-");
@@ -99,6 +102,9 @@ export function printWorkingMemory(memory) {
   );
   console.log(
     `${fieldLabel("Workflow awaiting approval:")} ${String(Boolean(state.workingMemory.workflow?.awaitingApproval))}`,
+  );
+  console.log(
+    `${fieldLabel("Workflow awaiting stage start approval:")} ${String(Boolean(state.workingMemory.workflow?.awaitingStageStartApproval))}`,
   );
   console.log("");
 }

@@ -31,7 +31,7 @@ export function getContextStats(provider) {
   return typeof provider.getStats === "function" ? provider.getStats() : null;
 }
 
-export function collectContextMessages(providers) {
+export function collectContextMessages(providers, options = {}) {
   return (providers || [])
     .flatMap((provider) => {
       if (!provider || !hasContext(provider)) {
@@ -39,11 +39,11 @@ export function collectContextMessages(providers) {
       }
 
       if (typeof provider.getContextMessages === "function") {
-        const messages = provider.getContextMessages();
+        const messages = provider.getContextMessages(options);
         return Array.isArray(messages) ? messages.filter(Boolean) : [];
       }
 
-      const message = provider.getContextMessage?.();
+      const message = provider.getContextMessage?.(options);
       return message ? [message] : [];
     })
     .filter(Boolean);

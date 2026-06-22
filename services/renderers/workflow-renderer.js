@@ -1,5 +1,14 @@
 import { fieldLabel, sectionTitle } from "./render-utils.js";
 
+export function printWorkflowProgress(title, detail = "") {
+  console.log("");
+  console.log(sectionTitle(title));
+  if (detail) {
+    console.log(detail);
+  }
+  console.log("");
+}
+
 export function printWorkflowStatus(status) {
   console.log("");
   console.log(sectionTitle("=== Workflow Status ==="));
@@ -18,6 +27,9 @@ export function printWorkflowStatus(status) {
   );
   console.log(
     `${fieldLabel("Awaiting approval:")} ${String(Boolean(status.workflow.awaitingApproval))}`,
+  );
+  console.log(
+    `${fieldLabel("Awaiting stage start approval:")} ${String(Boolean(status.workflow.awaitingStageStartApproval))}`,
   );
 
   if (status.task?.workflow?.reports) {
@@ -44,6 +56,21 @@ export function printWorkflowStageResult(result) {
   console.log(sectionTitle(result.stageLabel || result.stage));
   if (result.report?.summary) {
     console.log(`Summary: ${result.report.summary}`);
+  }
+  if (result.report?.executionTaskSpec) {
+    console.log("");
+    console.log(sectionTitle("=== Execution Task Spec ==="));
+    console.log(result.report.executionTaskSpec);
+  }
+  if (result.report?.validationTaskSpec) {
+    console.log("");
+    console.log(sectionTitle("=== Validation Task Spec ==="));
+    console.log(result.report.validationTaskSpec);
+  }
+  if (result.report?.executionPrompt) {
+    console.log("");
+    console.log(sectionTitle("=== Execution Prompt ==="));
+    console.log(result.report.executionPrompt);
   }
   if (result.report?.result) {
     console.log(`Result: ${result.report.result}`);
@@ -76,6 +103,9 @@ export function printWorkflowTransition(result) {
   console.log(`Next stage: ${result.nextStage || "-"}`);
   if (result.completed) {
     console.log("Workflow completed.");
+  } else if (result.approvalMode === "start-stage") {
+    console.log("Запуск стадии подтвержден.");
+    console.log("Сейчас будет выполнен текущий обязательный этап workflow.");
   } else {
     console.log("Переход подтвержден.");
     console.log("Следующий этап запускается сразу после подтверждения.");
@@ -104,7 +134,9 @@ export function printWorkflowAutoStart(taskTitle) {
   console.log("");
   console.log(sectionTitle("=== Workflow Started ==="));
   console.log(`Распознана задача: ${taskTitle}`);
-  console.log("Автоматически запущен только этап planning.");
+  console.log("Задача добавлена в список задач.");
+  console.log("Запускаю workflow.");
+  console.log("Planning не запускается автоматически.");
   console.log(
     "После результата этапа агент остановится и будет ждать вашего подтверждения.",
   );
@@ -122,5 +154,17 @@ export function printWorkflowBlocked() {
   console.log("- /workflow status");
   console.log("- /workflow approve");
   console.log("- /workflow run");
+  console.log("");
+}
+
+export function printWorkflowRejected(result) {
+  console.log("");
+  console.log(sectionTitle("=== Task Rejected ==="));
+  console.log(`Задача не запущена: ${result.task?.title || "-"}`);
+  if (result.policyCheck?.ruleType) {
+    console.log(`Причина: нарушение ${result.policyCheck.ruleType}.`);
+  }
+  console.log(result.policyCheck?.message || "Задача нарушает правила проекта.");
+  console.log("Workflow для этой задачи не создан.");
   console.log("");
 }

@@ -5,6 +5,9 @@ export const agentConfig = {
   promptFile: "config/system-prompt.md",
   activeAgentFile: "data/active-agent.json",
   memoryPromptFile: "config/memory-system-prompt.md",
+  intentRouterPromptFile: "config/intent-router-system-prompt.md",
+  contextSelectorPromptFile: "config/context-selector-system-prompt.md",
+  taskExtractorPromptFile: "config/task-extractor-system-prompt.md",
   historyFile: "data/history.json",
   usageFile: "data/usage.json",
   requestLogFile: "data/request-log.json",
@@ -19,6 +22,9 @@ export const agentConfig = {
   payloadFormat: {
     workflow: "toon",
     memory: "toon",
+  },
+  routing: {
+    enabled: true,
   },
   maxOutputTokens: 384_000,
   deepseek: {

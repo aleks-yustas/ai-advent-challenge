@@ -37,5 +37,7 @@ export {
   printWorkflowTransition,
   printWorkflowStageStart,
   printWorkflowAutoStart,
+  printWorkflowProgress,
   printWorkflowBlocked,
+  printWorkflowRejected,
 } from "./renderers/workflow-renderer.js";

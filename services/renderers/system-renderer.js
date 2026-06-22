@@ -30,7 +30,6 @@ export function printHelp() {
   console.log("/memory    Память агента");
   console.log("/memory working Текущая рабочая память");
   console.log("/memory long-term Текущая долговременная память");
-  console.log("/memory adapt Переадаптировать память по новым правилам");
   console.log("/memory clear-working Очистить рабочую память");
   console.log("/memory clear-all Очистить всю память");
   console.log(sectionTitle("=== Tasks ==="));

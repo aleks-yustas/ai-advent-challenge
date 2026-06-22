@@ -19,10 +19,19 @@ export class ContextAssembler {
     return this.history.getMessages().slice(-this.recentMessagesLimit);
   }
 
-  assemble() {
+  assemble(options = {}) {
+    const includeTaskContext = options.includeTaskContext !== false;
+    const recentMessagesLimit =
+      Number(options.recentMessagesLimit) > 0
+        ? Number(options.recentMessagesLimit)
+        : this.recentMessagesLimit;
     const activeAgent = this.agentRegistry.getActiveAgent();
-    const historyMessages = this.getRecentHistoryMessages();
-    const contextMessages = collectContextMessages(this.contextProviders);
+    const historyMessages = this.history.getMessages().slice(-recentMessagesLimit);
+    const contextMessages = collectContextMessages(this.contextProviders, {
+      includeTaskContext,
+      contextProfile: options.contextProfile || "task",
+      includeFiles: options.includeFiles !== false,
+    });
     const parts = [
       {
         key: "system-prompt",
@@ -75,8 +84,10 @@ export class ContextAssembler {
             }
           : null,
       memoryContextMessages,
-      strategyLabel: `Sticky Facts + последние ${this.recentMessagesLimit} сообщений`,
-      recentMessagesLimit: this.recentMessagesLimit,
+      strategyLabel: includeTaskContext
+        ? `Sticky Facts + последние ${recentMessagesLimit} сообщений`
+        : `Project Memory + Constraints + последние ${recentMessagesLimit} сообщений`,
+      recentMessagesLimit,
       activeAgent,
       parts,
     };

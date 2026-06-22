@@ -68,7 +68,6 @@ export class CommandRouter {
       ["/memory", () => this.handleMemory()],
       ["/memory working", () => this.handleWorkingMemory()],
       ["/memory long-term", () => this.handleLongTermMemory()],
-      ["/memory adapt", () => this.handleAdaptMemory()],
       ["/memory clear-working", () => this.handleClearWorkingMemory()],
       ["/memory clear-all", () => this.handleClearAllMemory()],
       ["/tasks", () => this.handleTasks()],
@@ -220,6 +219,13 @@ export class CommandRouter {
     try {
       const status = this.taskWorkflow.getStatus();
 
+      if (status.workflow.awaitingStageStartApproval) {
+        console.error(
+          "Workflow ожидает подтверждения запуска обязательной стадии. Сначала выполните /workflow approve.",
+        );
+        return { handled: true, shouldExit: false };
+      }
+
       if (status.workflow.awaitingApproval) {
         console.error(
           "Текущий этап уже завершен. Сначала подтвердите переход командой /workflow approve.",
@@ -243,7 +249,10 @@ export class CommandRouter {
 
   async handleWorkflowApprove() {
     try {
-      const result = await this.taskWorkflow.approveCurrentStage();
+      const status = this.taskWorkflow.getStatus();
+      const result = status.workflow.awaitingStageStartApproval
+        ? await this.taskWorkflow.approvePendingStageStart()
+        : await this.taskWorkflow.approveCurrentStage();
       printWorkflowTransition(result);
 
       if (!result.completed && result.nextStage) {
@@ -325,27 +334,6 @@ export class CommandRouter {
 
   async handleLongTermMemory() {
     printLongTermMemory(this.memory);
-    return { handled: true, shouldExit: false };
-  }
-
-  async handleAdaptMemory() {
-    const messages = this.history.getMessages();
-
-    if (messages.length === 0 && !this.memory.hasMemory()) {
-      console.log("Нет данных для адаптации памяти.");
-      return { handled: true, shouldExit: false };
-    }
-
-    try {
-      const result = await this.memory.adaptMemory(messages);
-      console.log(
-        `Память переадаптирована по новым правилам. Обработано сообщений: ${result.processedMessages}.`,
-      );
-      printOperationUsage(result.accountingRecord, "Адаптация памяти");
-    } catch (error) {
-      console.error(`Ошибка адаптации памяти: ${error.message}`);
-    }
-
     return { handled: true, shouldExit: false };
   }
 

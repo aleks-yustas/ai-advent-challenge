@@ -1,6 +1,41 @@
 import { formatStructuredPayload } from "../payload-formatter.js";
 
-const HISTORY_MODES = ["history-compression", "memory-adaptation"];
+const HISTORY_MODES = ["history-compression"];
+
+function buildCompactAgentTasks(agentTasks = []) {
+  return (agentTasks || []).map((task) => ({
+    title: task.title || "",
+    status: task.status || "",
+  }));
+}
+
+function buildMemoryInputState(state, mode) {
+  if (HISTORY_MODES.includes(mode) || mode === "exchange") {
+    return state;
+  }
+
+  return {
+    version: state.version,
+    updatedAt: state.updatedAt,
+    workingMemory: {
+      currentStage: state.workingMemory?.currentStage || "",
+      taskSummary: state.workingMemory?.taskSummary || "",
+      currentTask: state.workingMemory?.currentTask || "",
+      taskStatus: state.workingMemory?.taskStatus || "",
+      constraints: state.workingMemory?.constraints || [],
+      openQuestions: state.workingMemory?.openQuestions || [],
+      workflow: state.workingMemory?.workflow || {},
+      agentTasks: buildCompactAgentTasks(state.workingMemory?.agentTasks),
+    },
+    longTermMemory: {
+      memoryDocument: state.longTermMemory?.memoryDocument || "",
+      projectPolicy: state.longTermMemory?.projectPolicy || {
+        invariants: [],
+        constraints: [],
+      },
+    },
+  };
+}
 
 export function buildMemoryAnalysisMessages({
   analysisPrompt,
@@ -21,7 +56,7 @@ export function buildMemoryAnalysisMessages({
       content: formatStructuredPayload(
         {
           mode,
-          currentMemory: state,
+          currentMemory: buildMemoryInputState(state, mode),
           history: HISTORY_MODES.includes(mode) ? history : undefined,
           exchange:
             mode === "user-message"

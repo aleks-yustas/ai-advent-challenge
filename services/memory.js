@@ -55,12 +55,12 @@ export class MemoryService {
     return getMemoryStats(this.state);
   }
 
-  getContextMessage() {
-    return buildMemoryContextMessage(this.state);
+  getContextMessage(options = {}) {
+    return buildMemoryContextMessage(this.state, options);
   }
 
-  getContextMessages() {
-    return buildMemoryContextMessages(this.state);
+  getContextMessages(options = {}) {
+    return buildMemoryContextMessages(this.state, options);
   }
 
   getProjectPolicy() {
@@ -101,6 +101,82 @@ export class MemoryService {
         return !["выполнена", "отменена", "заблокирована"].includes(task.status);
       }) || null
     );
+  }
+
+  async createTask({ title, sourceMessage = "", status = "новая" }) {
+    const normalizedTitle = sanitizeString(title);
+    const normalizedSource = sanitizeString(sourceMessage);
+
+    if (!normalizedTitle) {
+      throw new Error("Не указано название задачи.");
+    }
+
+    const existingTask =
+      this.state.workingMemory.agentTasks.find((task) => {
+        return task.title.toLowerCase() === normalizedTitle.toLowerCase();
+      }) || null;
+
+    if (existingTask) {
+      if (!["выполнена", "отменена", "заблокирована"].includes(existingTask.status)) {
+        this.state.workingMemory.currentTask = existingTask.title;
+        this.state.workingMemory.taskStatus = existingTask.status;
+        this.state.updatedAt = new Date().toISOString();
+        await this.save();
+        return existingTask;
+      }
+    }
+
+    const buildTaskId = (value) => {
+      const baseId =
+        value
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, "-")
+          .replace(/^-+|-+$/g, "") || "task";
+
+      let nextId = baseId;
+      let counter = 2;
+
+      while (this.state.workingMemory.agentTasks.some((task) => task.id === nextId)) {
+        nextId = `${baseId}-${counter}`;
+        counter += 1;
+      }
+
+      return nextId;
+    };
+
+    const emptyWorkflow = {
+      stage: "",
+      stageStatus: "idle",
+      objective: "",
+      successDefinition: "",
+      executionPrompt: "",
+      validationCriteria: [],
+      expectedArtifacts: [],
+      reports: {
+        planning: null,
+        execution: null,
+        validation: null,
+      },
+      updatedAt: "",
+    };
+
+    const task = {
+      id: buildTaskId(normalizedTitle),
+      title: normalizedTitle,
+      status,
+      result: "",
+      sourceMessage: normalizedSource,
+      updatedAt: new Date().toISOString(),
+      artifacts: [],
+      workflow: emptyWorkflow,
+    };
+
+    this.state.workingMemory.agentTasks.push(task);
+    this.state.workingMemory.currentTask = task.title;
+    this.state.workingMemory.taskStatus = task.status;
+    this.state.updatedAt = new Date().toISOString();
+    await this.save();
+    return task;
   }
 
   getWorkflowState() {
@@ -146,12 +222,12 @@ export class MemoryService {
     return analysis.data;
   }
 
-  async updateFromUserMessage({ userPrompt }) {
+  async updateFromUserMessage({ userPrompt, mode = "user-message" }) {
     const requestMessages = buildMemoryAnalysisMessages({
       analysisPrompt: this.analysisPrompt,
       payloadFormat: this.payloadFormat,
       state: this.state,
-      mode: "user-message",
+      mode,
       userPrompt,
     });
     const analysis = await this.llm.requestJson({
@@ -170,11 +246,16 @@ export class MemoryService {
       ),
     });
 
-    this.applyAnalysis(analysis.data);
+    const normalizedAnalysis =
+      ["memory-update", "non-task-message"].includes(mode)
+        ? this.freezeTaskFieldsForMemoryUpdate(analysis.data)
+        : analysis.data;
+
+    this.applyAnalysis(normalizedAnalysis);
     this.state.updatedAt = new Date().toISOString();
     await this.save();
 
-    return analysis.data;
+    return normalizedAnalysis;
   }
 
   async compressHistory(messages) {
@@ -217,46 +298,6 @@ export class MemoryService {
     };
   }
 
-  async adaptMemory(messages) {
-    const sourceMessages = collectDialogueMessages(messages);
-
-    const requestMessages = buildMemoryAnalysisMessages({
-      analysisPrompt: this.analysisPrompt,
-      payloadFormat: this.payloadFormat,
-      state: this.state,
-      mode: "memory-adaptation",
-      history: sourceMessages,
-    });
-    const analysis = await this.llm.requestJson({
-      messages: requestMessages,
-      prompt: "/memory adapt",
-      operation: "memory-adaptation",
-      options: {
-        temperature: 0.1,
-        topP: 1,
-        topK: 20,
-      },
-      normalize: normalizeMemoryAnalysis,
-      requestParts: buildMemoryRequestParts(
-        requestMessages,
-        "memory-adaptation",
-      ),
-    });
-
-    this.applyAnalysis(analysis.data);
-    this.state.updatedAt = new Date().toISOString();
-    await this.save();
-
-    return {
-      analysis: analysis.data,
-      processedMessages: sourceMessages.length,
-      requestMessages,
-      responseText: analysis.text,
-      usage: analysis.usage,
-      accountingRecord: analysis.accountingRecord,
-    };
-  }
-
   applyAnalysis(analysis) {
     this.state.workingMemory.currentStage = analysis.workingMemory.currentStage;
     this.state.workingMemory.taskSummary = analysis.workingMemory.taskSummary;
@@ -280,6 +321,24 @@ export class MemoryService {
     this.state.longTermMemory.projectPolicy =
       analysis.longTermMemory.projectPolicy ||
       createDefaultMemoryState().longTermMemory.projectPolicy;
+  }
+
+  freezeTaskFieldsForMemoryUpdate(analysis) {
+    return {
+      ...analysis,
+      workingMemory: {
+        ...analysis.workingMemory,
+        currentStage: this.state.workingMemory.currentStage,
+        taskSummary: this.state.workingMemory.taskSummary,
+        currentTask: this.state.workingMemory.currentTask,
+        taskStatus: this.state.workingMemory.taskStatus,
+        usedTools: this.state.workingMemory.usedTools,
+        agentTasks: this.state.workingMemory.agentTasks,
+        openQuestions: this.state.workingMemory.openQuestions,
+        artifacts: this.state.workingMemory.artifacts,
+        workflow: this.state.workingMemory.workflow,
+      },
+    };
   }
 
   async rejectTaskByPolicy(identifier, violation) {
@@ -321,9 +380,13 @@ export class MemoryService {
     }
 
     this.state.workingMemory.currentTask = "";
+    this.state.workingMemory.currentStage = "";
     this.state.workingMemory.taskStatus = "";
     this.state.workingMemory.taskSummary = reason;
+    this.state.workingMemory.usedTools = [];
+    this.state.workingMemory.constraints = [];
     this.state.workingMemory.openQuestions = [];
+    this.state.workingMemory.artifacts = [];
     this.state.workingMemory.workflow =
       createDefaultMemoryState().workingMemory.workflow;
     this.state.updatedAt = new Date().toISOString();

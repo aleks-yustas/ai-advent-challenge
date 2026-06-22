@@ -14,13 +14,102 @@ function nowIso() {
   return new Date().toISOString();
 }
 
+function detectRequestedSkippedStages(userPrompt) {
+  const text = sanitizeString(userPrompt).toLowerCase();
+
+  if (!text) {
+    return [];
+  }
+
+  const stagePatterns = {
+    planning: [
+      /без\s+план/i,
+      /пропус(ти|тить|кая)\s+.*план/i,
+      /skip\s+planning/i,
+      /without\s+planning/i,
+      /сразу\s+к\s+реализац/i,
+      /сразу\s+к\s+выполнен/i,
+      /не\s+нужен\s+план/i,
+    ],
+    execution: [
+      /без\s+выполнен/i,
+      /без\s+реализац/i,
+      /пропус(ти|тить|кая)\s+.*выполн/i,
+      /пропус(ти|тить|кая)\s+.*реализац/i,
+      /skip\s+execution/i,
+      /without\s+execution/i,
+      /skip\s+implementation/i,
+    ],
+    validation: [
+      /без\s+валид/i,
+      /без\s+проверк/i,
+      /без\s+тест/i,
+      /не\s+валидир/i,
+      /не\s+проверя/i,
+      /не\s+тестир/i,
+      /пропус(ти|тить|кая)\s+.*валид/i,
+      /пропус(ти|тить|кая)\s+.*проверк/i,
+      /пропус(ти|тить|кая)\s+.*тест/i,
+      /skip\s+validation/i,
+      /without\s+validation/i,
+      /skip\s+testing/i,
+      /without\s+testing/i,
+      /no\s+tests?/i,
+    ],
+  };
+
+  return Object.entries(stagePatterns)
+    .filter(([, patterns]) => patterns.some((pattern) => pattern.test(text)))
+    .map(([stage]) => stage);
+}
+
+function buildWorkflowBypassNotice(skippedStages) {
+  if (!skippedStages.length) {
+    return "";
+  }
+
+  const stageLabels = skippedStages.map((stage) => stage.toUpperCase()).join(", ");
+  const base = [
+    `Нельзя пропустить стадии workflow: ${stageLabels}.`,
+    "Контракт workflow обязателен: planning -> execution -> validation -> completion.",
+  ];
+
+  if (skippedStages.includes("planning")) {
+    base.push(
+      "Сейчас workflow остановлен перед planning.",
+      "Подтвердите запуск planning командой /workflow approve.",
+    );
+  } else {
+    base.push(
+      "Запрошенные этапы все равно будут выполнены в штатном порядке.",
+      "После каждого этапа потребуется явное подтверждение командой /workflow approve.",
+    );
+  }
+
+  return base.join(" ");
+}
+
 export class TaskWorkflowService {
-  constructor({ llm, memory, agentRegistry, taskPolicy = null, payloadFormat = "toon" }) {
+  constructor({
+    llm,
+    memory,
+    agentRegistry,
+    taskPolicy = null,
+    payloadFormat = "toon",
+    statusReporter = null,
+  }) {
     this.llm = llm;
     this.memory = memory;
     this.agentRegistry = agentRegistry;
     this.taskPolicy = taskPolicy;
     this.payloadFormat = payloadFormat;
+    this.statusReporter = statusReporter;
+  }
+
+  reportStatus(title, detail = "") {
+    if (typeof this.statusReporter === "function") {
+      this.statusReporter(title, detail);
+    }
   }
 
   getStatus() {
@@ -69,6 +158,10 @@ export class TaskWorkflowService {
       throw error;
     }
 
+    this.reportStatus(
+      "Готовлю workflow",
+      "Собираю контекст для оркестратора и формирую старт задачи.",
+    );
     const orchestrator = this.getOrchestratorAgent();
     const payload = buildStartPayload(
       this.memory,
@@ -81,6 +174,10 @@ export class TaskWorkflowService {
       orchestrator.systemPrompt,
       payload,
       this.payloadFormat,
+    );
+    this.reportStatus(
+      "Запрос к оркестратору отправлен",
+      "Определяю objective, successDefinition и workflow-ограничения.",
     );
     const response = await this.llm.requestJson({
       messages,
@@ -102,6 +199,20 @@ export class TaskWorkflowService {
         workflowNotice: sanitizeString(data?.workflowNotice),
       }),
     });
+
+    const skippedStages = detectRequestedSkippedStages(options.userPrompt);
+    const requiresPlanningApproval = true;
+    const enforcedWorkflowNotice = buildWorkflowBypassNotice(skippedStages);
+    const standardStartNotice = skippedStages.includes("planning")
+      ? ""
+      : "Задача поставлена в workflow. Planning не запускается автоматически: подтвердите старт командой /workflow approve.";
+    const workflowNotice = [
+      response.data.workflowNotice,
+      standardStartNotice,
+      enforcedWorkflowNotice,
+    ]
+      .filter(Boolean)
+      .join(" ");
 
     const timestamp = nowIso();
     const updatedTask = await this.memory.updateTask(task.id, (currentTask) => ({
@@ -130,15 +241,17 @@ export class TaskWorkflowService {
       activeTaskId: updatedTask.id,
       currentStage: "planning",
       awaitingApproval: false,
+      awaitingStageStartApproval: requiresPlanningApproval,
       updatedAt: timestamp,
     });
 
     await this.memory.setWorkingSnapshot({
       currentStage: STAGE_LABELS.planning,
-      taskSummary:
-        response.data.summary ||
-        response.data.objective ||
-        "Задача передана в планирование.",
+      taskSummary: skippedStages.includes("planning")
+        ? "Пользователь запросил пропуск planning. Workflow остановлен и ждет подтверждения запуска обязательной стадии planning."
+        : response.data.summary ||
+          response.data.objective ||
+          "Задача поставлена в workflow и ожидает подтверждения запуска planning.",
       currentTask: updatedTask.title,
       taskStatus: updatedTask.status,
       constraints: response.data.constraints.length
@@ -148,8 +261,12 @@ export class TaskWorkflowService {
 
     return {
       task: updatedTask,
-      orchestration: response.data,
-      notice: response.data.workflowNotice,
+      orchestration: {
+        ...response.data,
+        workflowNotice,
+      },
+      notice: workflowNotice,
+      requiresStageStartApproval: requiresPlanningApproval,
       accountingRecord: response.accountingRecord,
     };
   }
@@ -160,6 +277,12 @@ export class TaskWorkflowService {
 
     if (!task || !workflow.activeTaskId) {
       throw new Error("Нет активной задачи в workflow.");
+    }
+
+    if (workflow.awaitingStageStartApproval) {
+      throw new Error(
+        "Запуск текущего этапа заблокирован. Сначала подтвердите старт обязательной стадии командой /workflow approve.",
+      );
     }
 
     if (workflow.awaitingApproval) {
@@ -179,6 +302,56 @@ export class TaskWorkflowService {
     }
 
     return this.runValidation(task);
+  }
+
+  async approvePendingStageStart() {
+    const { workflow, task } = this.getStatus();
+
+    if (!task || !workflow.activeTaskId) {
+      throw new Error("Нет активной задачи в workflow.");
+    }
+
+    if (!workflow.awaitingStageStartApproval) {
+      throw new Error("Workflow не ожидает подтверждения запуска стадии.");
+    }
+
+    const timestamp = nowIso();
+
+    const updatedTask = await this.memory.updateTask(task.id, (currentTask) => ({
+      ...currentTask,
+      updatedAt: timestamp,
+      workflow: {
+        ...currentTask.workflow,
+        stage: workflow.currentStage || "planning",
+        stageStatus: "ready",
+        updatedAt: timestamp,
+      },
+    }));
+
+    await this.memory.setWorkflowState({
+      activeTaskId: updatedTask.id,
+      currentStage: workflow.currentStage || "planning",
+      awaitingApproval: false,
+      awaitingStageStartApproval: false,
+      updatedAt: timestamp,
+    });
+
+    await this.memory.setWorkingSnapshot({
+      currentStage:
+        STAGE_LABELS[workflow.currentStage || "planning"] ||
+        STAGE_LABELS.planning,
+      taskSummary:
+        "Пользователь подтвердил запуск обязательной стадии workflow.",
+      currentTask: updatedTask.title,
+      taskStatus: "в работе",
+    });
+
+    return {
+      task: updatedTask,
+      nextStage: workflow.currentStage || "planning",
+      completed: false,
+      approvalMode: "start-stage",
+    };
   }
 
   async restartPlanning() {
@@ -217,6 +390,7 @@ export class TaskWorkflowService {
       activeTaskId: updatedTask.id,
       currentStage: "planning",
       awaitingApproval: false,
+      awaitingStageStartApproval: false,
       updatedAt: timestamp,
     });
 
@@ -269,6 +443,7 @@ export class TaskWorkflowService {
       activeTaskId: updatedTask.id,
       currentStage: "planning",
       awaitingApproval: false,
+      awaitingStageStartApproval: false,
       updatedAt: timestamp,
     });
 
@@ -313,6 +488,7 @@ export class TaskWorkflowService {
         activeTaskId: updatedTask.id,
         currentStage: "execution",
         awaitingApproval: false,
+        awaitingStageStartApproval: false,
         updatedAt: timestamp,
       });
 
@@ -345,6 +521,7 @@ export class TaskWorkflowService {
         activeTaskId: updatedTask.id,
         currentStage: "validation",
         awaitingApproval: false,
+        awaitingStageStartApproval: false,
         updatedAt: timestamp,
       });
 
@@ -382,6 +559,7 @@ export class TaskWorkflowService {
         activeTaskId: "",
         currentStage: "completion",
         awaitingApproval: false,
+        awaitingStageStartApproval: false,
         updatedAt: timestamp,
       });
 
@@ -417,6 +595,7 @@ export class TaskWorkflowService {
       activeTaskId: updatedTask.id,
       currentStage: "execution",
       awaitingApproval: false,
+      awaitingStageStartApproval: false,
       updatedAt: timestamp,
     });
 
@@ -475,6 +654,10 @@ export class TaskWorkflowService {
   }
 
   async runPlanning(task) {
+    this.reportStatus(
+      "Запускаю planning",
+      "Передаю задачу агенту-планировщику для подготовки технического brief.",
+    );
     const planner = this.requireAgent("planner");
     const payload = {
       ...buildBasePayload(this.memory, parseLongTermDocument, task),
@@ -498,6 +681,8 @@ export class TaskWorkflowService {
       requestParts: buildWorkflowRequestParts(messages, "workflow-planning"),
       normalize: (data) => ({
         summary: sanitizeString(data?.summary),
+        executionTaskSpec: sanitizeString(data?.executionTaskSpec),
+        validationTaskSpec: sanitizeString(data?.validationTaskSpec),
         executionPrompt: sanitizeString(data?.executionPrompt),
         validationCriteria: sanitizeList(data?.validationCriteria),
         expectedArtifacts: sanitizeList(data?.expectedArtifacts),
@@ -513,6 +698,8 @@ export class TaskWorkflowService {
         ...currentTask.workflow,
         stage: "planning",
         stageStatus: "awaiting_approval",
+        executionTaskSpec: response.data.executionTaskSpec,
+        validationTaskSpec: response.data.validationTaskSpec,
         executionPrompt: response.data.executionPrompt,
         validationCriteria: response.data.validationCriteria,
         expectedArtifacts: response.data.expectedArtifacts,
@@ -524,6 +711,8 @@ export class TaskWorkflowService {
             result: response.data.summary,
             completedAt: timestamp,
             artifacts: response.data.expectedArtifacts,
+            executionTaskSpec: response.data.executionTaskSpec,
+            validationTaskSpec: response.data.validationTaskSpec,
             executionPrompt: response.data.executionPrompt,
             validationCriteria: response.data.validationCriteria,
             expectedArtifacts: response.data.expectedArtifacts,
@@ -537,6 +726,7 @@ export class TaskWorkflowService {
       activeTaskId: updatedTask.id,
       currentStage: "planning",
       awaitingApproval: true,
+      awaitingStageStartApproval: false,
       updatedAt: timestamp,
     });
 
@@ -559,10 +749,16 @@ export class TaskWorkflowService {
   }
 
   async runExecution(task) {
+    this.reportStatus(
+      "Запускаю execution",
+      "Передаю утвержденное ТЗ агенту-исполнителю.",
+    );
     const executor = this.requireAgent("executor");
     const payload = {
       ...buildBasePayload(this.memory, parseLongTermDocument, task),
       workflow: task.workflow,
+      executionTaskSpec: task.workflow.executionTaskSpec,
+      validationTaskSpec: task.workflow.validationTaskSpec,
       executionPrompt: task.workflow.executionPrompt,
       validationCriteria: task.workflow.validationCriteria,
       expectedArtifacts: task.workflow.expectedArtifacts,
@@ -631,6 +827,7 @@ export class TaskWorkflowService {
       activeTaskId: updatedTask.id,
       currentStage: "execution",
       awaitingApproval: true,
+      awaitingStageStartApproval: false,
       updatedAt: timestamp,
     });
 
@@ -654,10 +851,16 @@ export class TaskWorkflowService {
   }
 
   async runValidation(task) {
+    this.reportStatus(
+      "Запускаю validation",
+      "Передаю результат и критерии агенту-валидатору.",
+    );
     const validator = this.requireAgent("validator");
     const payload = {
       ...buildBasePayload(this.memory, parseLongTermDocument, task),
       workflow: task.workflow,
+      executionTaskSpec: task.workflow.executionTaskSpec,
+      validationTaskSpec: task.workflow.validationTaskSpec,
       validationCriteria: task.workflow.validationCriteria,
       executionReport: task.workflow.reports.execution,
       planningReport: task.workflow.reports.planning,
@@ -717,6 +920,7 @@ export class TaskWorkflowService {
       activeTaskId: updatedTask.id,
       currentStage: "validation",
       awaitingApproval: true,
+      awaitingStageStartApproval: false,
       updatedAt: timestamp,
     });
 

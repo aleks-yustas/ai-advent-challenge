@@ -46,6 +46,7 @@ export function createDefaultMemoryState() {
         activeTaskId: "",
         currentStage: "",
         awaitingApproval: false,
+        awaitingStageStartApproval: false,
         updatedAt: "",
       },
     },
@@ -111,8 +112,28 @@ function normalizePolicyRules(value, fallbackPrefix) {
       );
     });
 
+  const filtered = rules.filter((rule) => {
+    const text = [
+      sanitizeString(rule.id),
+      sanitizeString(rule.title),
+      sanitizeString(rule.summary),
+      sanitizeString(rule.violationMessage),
+      ...sanitizeList(rule.matchAny),
+    ]
+      .join("\n")
+      .toLowerCase();
+
+    const isLegacyPythonPreference =
+      /python scripts with stdlib only/.test(text) &&
+      /(пиши на python|скрипт на python|python скрипт|на пайтон|напиши скрипт)/.test(
+        text,
+      );
+
+    return !isLegacyPythonPreference;
+  });
+
   const unique = new Map();
-  for (const rule of rules) {
+  for (const rule of filtered) {
     unique.set(rule.id, rule);
   }
 
@@ -256,6 +277,7 @@ function normalizeWorkingWorkflow(value) {
     activeTaskId: sanitizeString(value?.activeTaskId),
     currentStage: normalizeStage(value?.currentStage),
     awaitingApproval: Boolean(value?.awaitingApproval),
+    awaitingStageStartApproval: Boolean(value?.awaitingStageStartApproval),
     updatedAt: sanitizeString(value?.updatedAt),
   };
 }
@@ -513,6 +535,20 @@ function buildProjectMemoryBlock(sections) {
     .join("\n\n");
 }
 
+function buildPersonaMemoryBlock(sections) {
+  const selected = sections.filter((section) => {
+    return /профиль|стиль|предпочтен/i.test(section.title);
+  });
+
+  if (selected.length === 0) {
+    return "";
+  }
+
+  return selected
+    .map((section) => [`## ${section.title}`, section.content].join("\n"))
+    .join("\n\n");
+}
+
 function buildLongTermConstraintsBlock(sections) {
   const constraintsSection = getSectionByPatterns(sections, [
     /ограничени/i,
@@ -566,6 +602,7 @@ function buildWorkingStateBlock(workingMemory) {
     `workflowActiveTaskId: ${workingMemory.workflow?.activeTaskId || "-"}`,
     `workflowCurrentStage: ${workingMemory.workflow?.currentStage || "-"}`,
     `workflowAwaitingApproval: ${String(Boolean(workingMemory.workflow?.awaitingApproval))}`,
+    `workflowAwaitingStageStartApproval: ${String(Boolean(workingMemory.workflow?.awaitingStageStartApproval))}`,
     formatMemoryList("Used tools", workingMemory.usedTools),
     formatMemoryList("Open questions", workingMemory.openQuestions),
     formatMemoryList("Artifacts", workingMemory.artifacts),
@@ -594,21 +631,40 @@ function buildProjectPolicyBlock(projectPolicy) {
   return [invariants, constraints].join("\n");
 }
 
-export function buildMemoryContextMessages(state) {
+export function buildMemoryContextMessages(
+  state,
+  { includeTaskContext = true, contextProfile = "task" } = {},
+) {
   if (!hasMemoryState(state)) {
     return [];
   }
 
   const { workingMemory, longTermMemory } = state;
   const parsedSections = parseLongTermDocument(longTermMemory.memoryDocument);
+  const personaMemory = buildPersonaMemoryBlock(parsedSections);
   const projectMemory = buildProjectMemoryBlock(parsedSections);
   const openTasks = buildOpenTasksBlock(workingMemory.agentTasks);
   const globalConstraints = buildGlobalConstraintsBlock(state, parsedSections);
   const workingState = buildWorkingStateBlock(workingMemory);
   const projectPolicy = buildProjectPolicyBlock(longTermMemory.projectPolicy);
   const messages = [];
+  const isLight = contextProfile === "light";
+  const isProject = contextProfile === "project";
+  const isTask = contextProfile === "task";
+  const isFull = contextProfile === "full";
 
-  if (projectMemory) {
+  if (personaMemory) {
+    messages.push({
+      role: "system",
+      content: [
+        "Persona memory from long-term state. Use this for tone, preferences, and collaboration style.",
+        "",
+        personaMemory,
+      ].join("\n"),
+    });
+  }
+
+  if (!isLight && projectMemory) {
     messages.push({
       role: "system",
       content: [
@@ -619,7 +675,7 @@ export function buildMemoryContextMessages(state) {
     });
   }
 
-  if (openTasks) {
+  if (includeTaskContext && openTasks) {
     messages.push({
       role: "system",
       content: [
@@ -631,7 +687,7 @@ export function buildMemoryContextMessages(state) {
     });
   }
 
-  if (globalConstraints) {
+  if (!isLight && globalConstraints) {
     messages.push({
       role: "system",
       content: [
@@ -643,7 +699,7 @@ export function buildMemoryContextMessages(state) {
     });
   }
 
-  if (projectPolicy) {
+  if (!isLight && projectPolicy) {
     messages.push({
       role: "system",
       content: [
@@ -655,7 +711,11 @@ export function buildMemoryContextMessages(state) {
     });
   }
 
-  if (workingState || workingMemory.agentTasks.length > 0) {
+  if (
+    includeTaskContext &&
+    (isTask || isFull) &&
+    (workingState || workingMemory.agentTasks.length > 0)
+  ) {
     messages.push({
       role: "system",
       content: [
@@ -672,8 +732,8 @@ export function buildMemoryContextMessages(state) {
   return messages;
 }
 
-export function buildMemoryContextMessage(state) {
-  const messages = buildMemoryContextMessages(state);
+export function buildMemoryContextMessage(state, options = {}) {
+  const messages = buildMemoryContextMessages(state, options);
 
   if (messages.length === 0) {
     return null;
