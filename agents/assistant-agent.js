@@ -29,55 +29,7 @@ function buildFallbackTaskTitle(prompt) {
     }
   }
 
-  if (parts.length) {
-    return parts.join(" ");
-  }
-
-  return "Task Request";
-}
-
-function resolveIntent({ routedIntent, heuristicIntent }) {
-  if (!routedIntent) {
-    return heuristicIntent;
-  }
-
-  const routedKind = routedIntent.intent;
-  const heuristicKind = heuristicIntent.kind;
-
-  if (heuristicKind === "continue_task") {
-    return {
-      kind: "continue_task",
-      label: "Continue Task",
-      reason: routedIntent.reason || "heuristic override",
-    };
-  }
-
-  if (heuristicKind === "task_request") {
-    return {
-      kind: "task_request",
-      label: "Task Request",
-      reason: routedKind === "task_request"
-        ? routedIntent.reason
-        : "heuristic override",
-    };
-  }
-
-  if (
-    heuristicKind === "memory_update" &&
-    ["general_chat", "clarification"].includes(routedKind)
-  ) {
-    return {
-      kind: "memory_update",
-      label: "Memory Update",
-      reason: routedIntent.reason || "heuristic override",
-    };
-  }
-
-  return {
-    kind: routedKind,
-    label: routedKind,
-    reason: routedIntent.reason,
-  };
+  return parts.length ? parts.join(" ") : "Task Request";
 }
 
 export class AssistantAgent {
@@ -90,8 +42,8 @@ export class AssistantAgent {
     agentRegistry,
     taskWorkflow,
     taskPolicy,
-    llmRouter,
     statusReporter = null,
+    toolExecutor = null,
   }) {
     this.config = config;
     this.llm = llm;
@@ -101,8 +53,8 @@ export class AssistantAgent {
     this.agentRegistry = agentRegistry;
     this.taskWorkflow = taskWorkflow;
     this.taskPolicy = taskPolicy;
-    this.llmRouter = llmRouter;
     this.statusReporter = statusReporter;
+    this.toolExecutor = toolExecutor;
     this.history = contextAssembler.history;
   }
 
@@ -114,28 +66,13 @@ export class AssistantAgent {
 
   async chat(prompt) {
     this.reportStatus("Запрос отправлен", "Передаю сообщение в пайплайн агента.");
-    const priorHistory = this.history.getMessages();
     const currentTaskBeforeUpdate = this.memory?.getCurrentTask?.() || null;
     const activeAgent = this.agentRegistry.getActiveAgent();
-    this.reportStatus("Думаю", "Анализирую запрос и определяю его тип.");
-    const heuristicIntent = classifyMessageIntent(prompt, {
-      currentTask: currentTaskBeforeUpdate,
-    });
-    const routedIntent = this.llmRouter
-      ? await this.llmRouter.classifyIntent({
-          prompt,
-          history: priorHistory,
-          activeAgent,
-        })
-      : null;
-    const intent = resolveIntent({
-      routedIntent,
-      heuristicIntent,
-    });
-    this.reportStatus(
-      "Тип запроса определен",
-      `Intent: ${intent.kind}${intent.reason ? ` | ${intent.reason}` : ""}`,
-    );
+
+    const intent = classifyMessageIntent(prompt, { currentTask: currentTaskBeforeUpdate });
+
+    this.reportStatus("Тип запроса определен", `Intent: ${intent.kind}${intent.reason ? ` | ${intent.reason}` : ""}`);
+
     const tasksBeforeUpdate = this.memory ? this.memory.getTasks() : [];
     this.history.addUser(prompt);
     await this.history.save();
@@ -161,32 +98,25 @@ export class AssistantAgent {
     }
 
     if (intent.kind === "memory_update") {
-      this.reportStatus(
-        "Обновляю память",
-        "Сообщение распознано как обновление правил работы.",
-      );
-      const acknowledgement = this.llmRouter
-        ? this.llmRouter.buildMemoryUpdateAcknowledgement(prompt)
-        : `Принял. Сохраняю это как правило работы: ${prompt}.`;
+      this.reportStatus("Обновляю память", "Сообщение распознано как обновление правил работы.");
+      const acknowledgement = `Принял. Сохраняю это как правило работы: ${prompt}.`;
       this.history.addAssistant(acknowledgement, {
         agentId: activeAgent.id,
         agentName: activeAgent.name,
       });
       await this.history.save();
 
-      return {
-        type: "memory-updated",
-        answer: acknowledgement,
-        intent,
-      };
+      return { type: "memory-updated", answer: acknowledgement, intent };
     }
 
     if (this.taskWorkflow) {
       const workflowStatus = this.taskWorkflow.getStatus();
 
+      const isExplicitWorkflow = intent.kind === "task_request" && intent.reason === "explicit workflow keyword";
+
       if (
         workflowStatus.workflow.activeTaskId &&
-        ["task_request", "continue_task"].includes(intent.kind)
+        (isExplicitWorkflow || intent.kind === "continue_task")
       ) {
         return {
           type: "workflow-blocked",
@@ -195,36 +125,10 @@ export class AssistantAgent {
         };
       }
 
-      let workflowTask = this.resolveWorkflowTask({
-        tasksBeforeUpdate,
-        memoryUpdateResult,
-      });
+      let workflowTask = this.resolveWorkflowTask({ tasksBeforeUpdate, memoryUpdateResult });
 
-      if (!workflowTask && intent.kind === "task_request" && this.llmRouter) {
-        this.reportStatus(
-          "Распознана задача",
-          "Пытаюсь создать новую workflow-задачу.",
-        );
-        const extractedTask = await this.llmRouter.extractTaskCandidate({
-          prompt,
-          history: priorHistory,
-          activeAgent,
-        });
-
-        if (extractedTask.shouldCreateTask && extractedTask.title) {
-          workflowTask = await this.memory.createTask({
-            title: extractedTask.title,
-            sourceMessage: extractedTask.sourceMessage || prompt,
-            status: "новая",
-          });
-        }
-      }
-
-      if (!workflowTask && intent.kind === "task_request") {
-        this.reportStatus(
-          "Добавляю задачу в список",
-          "LLM extractor не дал готовый task, создаю задачу локально.",
-        );
+      if (!workflowTask && isExplicitWorkflow) {
+        this.reportStatus("Добавляю задачу в список", "Создаю задачу по запросу.");
         workflowTask = await this.memory.createTask({
           title: buildFallbackTaskTitle(prompt),
           sourceMessage: prompt,
@@ -232,50 +136,28 @@ export class AssistantAgent {
         });
       }
 
-      if (!workflowTask && intent.kind === "task_request") {
-        return {
-          type: "workflow-routing-error",
-          message:
-            "Запрос распознан как новая задача, но workflow не смог создать task. Переход в обычный chat запрещен.",
-          intent,
-        };
-      }
-
       if (!workflowTask && intent.kind === "continue_task") {
         return {
           type: "workflow-routing-error",
           message:
-            "Запрос распознан как продолжение задачи, но активная workflow-задача не найдена. Переход в обычный chat запрещен.",
+            "Запрос распознан как продолжение задачи, но активная workflow-задача не найдена.",
           intent,
         };
       }
 
-      if (workflowTask && ["task_request", "continue_task"].includes(intent.kind)) {
-        this.reportStatus(
-          "Запускаю workflow",
-          `Активирую state machine для задачи: ${workflowTask.title}`,
-        );
+      if (workflowTask && (isExplicitWorkflow || intent.kind === "continue_task")) {
+        this.reportStatus("Запускаю workflow", `Активирую state machine для задачи: ${workflowTask.title}`);
         const policyCheck = this.taskPolicy?.evaluateTask({
           userPrompt: prompt,
           task: workflowTask,
         });
 
         if (policyCheck && !policyCheck.allowed) {
-          const rejectedTask = await this.memory.rejectTaskByPolicy(
-            workflowTask.id,
-            policyCheck,
-          );
-
-          return {
-            type: "workflow-rejected",
-            task: rejectedTask,
-            policyCheck,
-          };
+          const rejectedTask = await this.memory.rejectTaskByPolicy(workflowTask.id, policyCheck);
+          return { type: "workflow-rejected", task: rejectedTask, policyCheck };
         }
 
-        const startResult = await this.taskWorkflow.start(workflowTask.id, {
-          userPrompt: prompt,
-        });
+        const startResult = await this.taskWorkflow.start(workflowTask.id, { userPrompt: prompt });
 
         return {
           type: "workflow-start-pending",
@@ -287,45 +169,87 @@ export class AssistantAgent {
       }
     }
 
-    const selectedContext = this.llmRouter
-      ? await this.llmRouter.selectContextProfile({
-          prompt,
-          intent: intent.kind,
-          history: priorHistory,
-          activeAgent,
-        })
-      : {
-          profile: ["task_request", "continue_task"].includes(intent.kind)
-            ? "task"
-            : intent.kind === "clarification"
-              ? "project"
-              : "light",
-          recentMessagesLimit: ["task_request", "continue_task"].includes(
-            intent.kind,
-          )
-            ? 5
-            : 3,
-          includeFiles: ["task_request", "continue_task"].includes(intent.kind),
-          reason: "fallback",
-        };
+    const isTaskIntent = ["task_request", "continue_task"].includes(intent.kind);
+    const hasTools = Boolean(this.toolExecutor?.isEnabled());
 
-    const includeTaskContext =
-      selectedContext.profile === "task" || selectedContext.profile === "full";
+    // When tools are available, replace full memory blocks with a compact index.
+    // The agent calls get_memory(sections) to load only what it needs.
+    const contextProfile = hasTools ? "index" : (isTaskIntent ? "task" : "light");
     const context = this.contextAssembler.assemble({
-      includeTaskContext,
-      contextProfile: selectedContext.profile,
-      recentMessagesLimit: selectedContext.recentMessagesLimit,
-      includeFiles: selectedContext.includeFiles,
+      includeTaskContext: isTaskIntent && !hasTools,
+      contextProfile,
+      recentMessagesLimit: hasTools ? 2 : (isTaskIntent ? 5 : 3),
+      includeFiles: isTaskIntent,
+      hasWeatherContext: Boolean(this.toolExecutor?.weatherService?.lastWeather),
     });
 
+    // Build slim base messages for tool-result rounds: system prompt + user message only.
+    // Memory is loaded on-demand via get_memory; no need to repeat it every round.
+    const slimMessages = context.messages.filter(
+      (m) => m.role === "system" || m === context.messages.at(-1),
+    );
+
     try {
-      const result = await this.llm.request({
+      const tools = this.toolExecutor?.getToolDefinitions() ?? [];
+
+      // Disable reasoning for chat — it's expensive and not needed for conversational replies
+      const chatOptions = { reasoningEffort: null, thinking: null };
+
+      let result = await this.llm.request({
         messages: context.messages,
         prompt,
         operation: "chat",
         agent: activeAgent,
         requestParts: context.parts,
+        tools: tools.length ? tools : null,
+        options: chatOptions,
       });
+
+      // Agentic tool-calling loop: execute tools and feed results back to LLM
+      if (result.toolCalls?.length && this.toolExecutor) {
+        // Tool-result rounds: slim base (system + user msg) + growing tool chain.
+        // Full history and memory are excluded — agent already saw them in round 0
+        // and can load specific memory sections via get_memory if needed.
+        const toolChain = [];
+        const calledTools = []; // track all tool names for post-loop summary
+        const MAX_ROUNDS = 8;
+
+        for (let round = 0; round < MAX_ROUNDS && result.toolCalls?.length; round++) {
+          const roundNames = result.toolCalls.map((c) => c.function.name);
+          calledTools.push(...roundNames);
+          this.reportStatus("Вызываю инструменты", `Раунд ${round + 1}: ${roundNames.join(", ")}`);
+
+          toolChain.push(result.toolCallsMessage);
+
+          for (const toolCall of result.toolCalls) {
+            let toolContent;
+            try {
+              const args = JSON.parse(toolCall.function.arguments);
+              const toolResult = await this.toolExecutor.execute(toolCall.function.name, args);
+              toolContent = JSON.stringify(toolResult);
+            } catch (err) {
+              toolContent = JSON.stringify({ error: err.message });
+            }
+            toolChain.push({ role: "tool", tool_call_id: toolCall.id, content: toolContent });
+          }
+
+          this.reportStatus("Думаю", "Обрабатываю результаты инструментов.");
+
+          const isLastRound = round === MAX_ROUNDS - 1;
+          result = await this.llm.request({
+            messages: [...slimMessages, ...toolChain],
+            prompt,
+            operation: "chat-tool-result",
+            agent: activeAgent,
+            requestParts: context.parts,
+            // Last round: no tools — force text answer, saves ~600 input tokens
+            tools: isLastRound ? null : (tools.length ? tools : null),
+            options: chatOptions,
+          });
+        }
+
+        result._calledTools = calledTools;
+      }
 
       this.history.addAssistant(result.text, {
         agentId: activeAgent.id,
@@ -348,6 +272,7 @@ export class AssistantAgent {
         answer: result.text,
         usage: result.usage,
         accountingRecord: result.accountingRecord,
+        calledTools: result._calledTools ?? [],
       };
     } catch (error) {
       throw error;

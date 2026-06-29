@@ -33,27 +33,36 @@ export class LlmService {
       stream: options.stream ?? this.deepseekConfig.stream ?? false,
       maxTokens: options.maxTokens ?? this.maxOutputTokens,
       reasoningEffort:
-        options.reasoningEffort ?? this.deepseekConfig.reasoningEffort,
+        "reasoningEffort" in options
+          ? options.reasoningEffort
+          : this.deepseekConfig.reasoningEffort,
       temperature: options.temperature ?? this.deepseekConfig.temperature ?? 0.2,
       topP: options.topP ?? this.deepseekConfig.topP ?? 1,
       topK: options.topK ?? this.deepseekConfig.topK ?? 40,
-      thinking: options.thinking ?? this.deepseekConfig.thinking,
+      thinking: "thinking" in options ? options.thinking : this.deepseekConfig.thinking,
     };
   }
 
-  buildPayload(messages, options) {
-    return {
+  buildPayload(messages, options, tools = null) {
+    const payload = {
       model: options.model,
       messages,
       stream: options.stream,
       max_tokens: options.maxTokens,
-      reasoning_effort: options.reasoningEffort,
       temperature: options.temperature,
       top_p: options.topP,
-      extra_body: {
-        thinking: options.thinking,
-      },
     };
+    if (options.reasoningEffort != null) {
+      payload.reasoning_effort = options.reasoningEffort;
+    }
+    if (options.thinking != null) {
+      payload.extra_body = { thinking: options.thinking };
+    }
+    if (tools?.length) {
+      payload.tools = tools;
+      payload.tool_choice = "auto";
+    }
+    return payload;
   }
 
   async request({
@@ -63,6 +72,7 @@ export class LlmService {
     options = {},
     agent = null,
     requestParts = [],
+    tools = null,
   }) {
     const resolvedOptions = this.resolveOptions(options);
     const ignoredOptions = [];
@@ -75,9 +85,15 @@ export class LlmService {
 
     try {
       const response = await this.client.chat.completions.create(
-        this.buildPayload(messages, resolvedOptions),
+        this.buildPayload(messages, resolvedOptions, tools),
       );
-      const text = response.choices?.[0]?.message?.content || "";
+      const message = response.choices?.[0]?.message;
+      const text = message?.content || "";
+      const toolCalls = message?.tool_calls?.length ? message.tool_calls : null;
+      // Strip reasoning_content so it doesn't inflate subsequent rounds as input
+      const toolCallsMessage = toolCalls
+        ? { role: "assistant", content: null, tool_calls: toolCalls }
+        : null;
       const usage = response.usage || null;
       const accountingRecord = this.tokenAccounting
         ? await this.tokenAccounting.recordSuccess({
@@ -114,6 +130,8 @@ export class LlmService {
 
       return {
         text,
+        toolCalls,
+        toolCallsMessage,
         usage,
         options: resolvedOptions,
         accountingRecord,

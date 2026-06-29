@@ -31,6 +31,7 @@ export class ContextAssembler {
       includeTaskContext,
       contextProfile: options.contextProfile || "task",
       includeFiles: options.includeFiles !== false,
+      hasWeatherContext: options.hasWeatherContext || false,
     });
     const parts = [
       {

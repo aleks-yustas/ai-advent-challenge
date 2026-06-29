@@ -1,12 +1,12 @@
 import { fieldLabel, sectionTitle } from "./render-utils.js";
 
 export function printWorkflowProgress(title, detail = "") {
-  console.log("");
-  console.log(sectionTitle(title));
-  if (detail) {
-    console.log(detail);
-  }
-  console.log("");
+  const text = detail ? `${title}: ${detail}` : title;
+  process.stdout.write(`\x1b[2K\r⏳ ${text}`);
+}
+
+export function clearStatusLine() {
+  process.stdout.write("\x1b[2K\r");
 }
 
 export function printWorkflowStatus(status) {

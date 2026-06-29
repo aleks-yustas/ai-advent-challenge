@@ -12,11 +12,16 @@ import { ContextAssembler } from "./services/context-assembler.js";
 import { FileContextService } from "./services/file-context.js";
 import { HistoryService } from "./services/history.js";
 import { LlmService } from "./services/llm.js";
-import { LlmRouterService } from "./services/llm-router.js";
+import { WeatherService } from "./services/weather-service.js";
+import { McpRegistry } from "./services/mcp-registry.js";
+import { AgentScheduler } from "./services/agent-scheduler.js";
+import { SchedulerMcpAdapter } from "./services/scheduler-mcp-adapter.js";
+import { ToolExecutor } from "./services/tool-executor.js";
 import { MemoryService } from "./services/memory.js";
 import {
   buildPrompt,
   clearConsole,
+  clearStatusLine,
   printAgentAnswer,
   printAnswerUsage,
   printOperationUsage,
@@ -38,27 +43,23 @@ dotenv.config({ quiet: true });
 
 const startedAt = new Date();
 const memoryPromptPath = resolve(agentConfig.memoryPromptFile);
-const intentRouterPromptPath = resolve(agentConfig.intentRouterPromptFile);
-const contextSelectorPromptPath = resolve(
-  agentConfig.contextSelectorPromptFile,
-);
-const taskExtractorPromptPath = resolve(agentConfig.taskExtractorPromptFile);
 const historyPath = resolve(agentConfig.historyFile);
 const usagePath = resolve(agentConfig.usageFile);
 const requestLogPath = resolve(agentConfig.requestLogFile);
 const memoryPath = resolve(agentConfig.memoryFile);
 
+const VERBOSE_STATUS = process.env.VERBOSE_STATUS === "1" || process.argv.includes("--verbose");
+
 async function main() {
   const workflowStatusReporter = (title, detail = "") => {
-    printWorkflowProgress(title, detail);
+    if (VERBOSE_STATUS) {
+      const text = detail ? `${title}: ${detail}` : title;
+      console.log(`  ⏳ ${text}`);
+    } else {
+      printWorkflowProgress(title, detail);
+    }
   };
   const memoryPrompt = await loadSystemPrompt(memoryPromptPath);
-  const intentRouterPrompt = await loadSystemPrompt(intentRouterPromptPath);
-  const contextSelectorPrompt = await loadSystemPrompt(
-    contextSelectorPromptPath,
-  );
-  const taskExtractorPrompt = await loadSystemPrompt(taskExtractorPromptPath);
-
   const history = new HistoryService(historyPath, agentConfig.storage);
   await history.load();
 
@@ -74,6 +75,19 @@ async function main() {
     cwd: process.cwd(),
     config: agentConfig.files,
   });
+
+  const weatherService = new WeatherService({
+    command: process.env.WEATHER_MCP_COMMAND || "",
+    args: process.env.WEATHER_MCP_ARGS || "",
+    cwd: process.cwd(),
+    env: process.env,
+  });
+
+  const mcpRegistry = new McpRegistry({
+    configPath: resolve("config/mcp-servers.json"),
+    cwd: process.cwd(),
+  });
+  await mcpRegistry.load();
 
   const requestLogger = new RequestLogger({
     filePath: requestLogPath,
@@ -127,14 +141,22 @@ async function main() {
     statusReporter: workflowStatusReporter,
   });
 
-  const llmRouter = new LlmRouterService({
-    llm,
-    intentPrompt: intentRouterPrompt,
-    contextSelectorPrompt,
-    taskExtractorPrompt,
-    memory,
-    fileContext,
+  const scheduler = new AgentScheduler({
+    weatherService,
+    dataDir: resolve("data"),
   });
+  scheduler.load();
+  scheduler.start();
+
+  const toolExecutor = new ToolExecutor(
+    [
+      { name: "weather",   service: weatherService },
+      { name: "scheduler", service: new SchedulerMcpAdapter(scheduler) },
+      ...mcpRegistry.getEnabledServices(),
+    ],
+    { memory, weatherService },
+  );
+  await toolExecutor.initialize();
 
   const agent = new AssistantAgent({
     config: agentConfig,
@@ -145,8 +167,8 @@ async function main() {
     agentRegistry,
     taskWorkflow,
     taskPolicy,
-    llmRouter,
     statusReporter: workflowStatusReporter,
+    toolExecutor,
   });
 
   const commandRouter = new CommandRouter({
@@ -159,6 +181,9 @@ async function main() {
     agentRegistry,
     requestLogger,
     taskWorkflow,
+    weatherService,
+    toolExecutor,
+    mcpRegistry,
     startedAt,
   });
 
@@ -182,6 +207,9 @@ async function main() {
   async function shutdown() {
     await history.save();
     await memory.save();
+    scheduler.stop();
+    await weatherService.close();
+    await mcpRegistry.close();
     rl.close();
     console.log("До свидания!");
   }
@@ -220,8 +248,8 @@ async function main() {
     }
 
     try {
-      console.log("Агент обрабатывает запрос...");
       const result = await agent.chat(command);
+      clearStatusLine();
 
       if (result.type === "workflow-blocked") {
         printWorkflowBlocked();
@@ -251,15 +279,9 @@ async function main() {
           console.log(result.workflowNotice);
           console.log("");
         }
-        printOperationUsage(
-          result.startResult.accountingRecord,
-          "Оркестрация задачи",
-        );
+        printOperationUsage(result.startResult.accountingRecord, "Оркестрация задачи");
         printWorkflowStageResult(result.stageResult);
-        printOperationUsage(
-          result.stageResult.accountingRecord,
-          `Этап ${result.stageResult.stage} workflow`,
-        );
+        printOperationUsage(result.stageResult.accountingRecord, `Этап ${result.stageResult.stage} workflow`);
         printWorkflowStatus(result.workflowStatus);
         promptUser();
         continue;
@@ -277,19 +299,20 @@ async function main() {
           console.log(result.workflowNotice);
           console.log("");
         }
-        printOperationUsage(
-          result.startResult.accountingRecord,
-          "Оркестрация задачи",
-        );
+        printOperationUsage(result.startResult.accountingRecord, "Оркестрация задачи");
         printWorkflowStatus(result.workflowStatus);
         promptUser();
         continue;
       }
 
+      if (result.calledTools?.length) {
+        console.log(`🔧 ${result.calledTools.join(" → ")}`);
+      }
       printAgentAnswer(result.answer, agentRegistry.getActiveAgent());
       printAnswerUsage(tokenAccounting.getLastRecord());
       console.log("");
     } catch (error) {
+      clearStatusLine();
       console.error(`Ошибка: ${error.message}`);
     }
 

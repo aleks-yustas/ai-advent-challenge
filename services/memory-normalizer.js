@@ -744,3 +744,63 @@ export function buildMemoryContextMessage(state, options = {}) {
     content: messages.map((message) => message.content).join("\n\n"),
   };
 }
+
+// --- Memory-on-demand helpers ---
+
+const SECTION_BUILDERS = {
+  persona: (state) => {
+    const sections = parseLongTermDocument(state.longTermMemory.memoryDocument);
+    return buildPersonaMemoryBlock(sections);
+  },
+  project_memory: (state) => {
+    const sections = parseLongTermDocument(state.longTermMemory.memoryDocument);
+    return buildProjectMemoryBlock(sections);
+  },
+  tasks: (state) => buildOpenTasksBlock(state.workingMemory.agentTasks),
+  constraints: (state) => {
+    const sections = parseLongTermDocument(state.longTermMemory.memoryDocument);
+    return buildGlobalConstraintsBlock(state, sections);
+  },
+  working_state: (state) => buildWorkingStateBlock(state.workingMemory),
+  project_policy: (state) => buildProjectPolicyBlock(state.longTermMemory.projectPolicy),
+};
+
+function wordCount(str) {
+  return str ? str.trim().split(/\s+/).length : 0;
+}
+
+export function buildMemoryIndex(state) {
+  if (!hasMemoryState(state)) return [];
+
+  return Object.entries(SECTION_BUILDERS)
+    .map(([name, builder]) => {
+      const content = builder(state);
+      if (!content) return null;
+      return { name, words: wordCount(content) };
+    })
+    .filter(Boolean);
+}
+
+export function buildMemorySection(state, name) {
+  const builder = SECTION_BUILDERS[name];
+  if (!builder) return null;
+  const content = builder(state);
+  return content || null;
+}
+
+export function buildMemoryIndexMessage(state, { hasWeatherContext = false } = {}) {
+  const index = buildMemoryIndex(state);
+  if (!index.length && !hasWeatherContext) return null;
+
+  const lines = index.map((s) => `- ${s.name} (~${s.words} words)`);
+  if (hasWeatherContext) lines.push("- weather_context (last collected weather data)");
+
+  return {
+    role: "system",
+    content: [
+      "Available memory sections. Call get_memory with section names to load the full content when needed.",
+      "",
+      lines.join("\n"),
+    ].join("\n"),
+  };
+}

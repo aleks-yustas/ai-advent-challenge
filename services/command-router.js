@@ -7,6 +7,10 @@ import {
   printHelp,
   printHistory,
   printInfo,
+  printWeatherResult,
+  printWeatherTools,
+  printMcpServers,
+  printMcpTools,
   printLongTermMemory,
   printMemory,
   printDoneTasks,
@@ -37,6 +41,9 @@ export class CommandRouter {
     agentRegistry,
     requestLogger,
     taskWorkflow,
+    weatherService = null,
+    toolExecutor = null,
+    mcpRegistry = null,
     startedAt,
   }) {
     this.config = config;
@@ -48,6 +55,9 @@ export class CommandRouter {
     this.agentRegistry = agentRegistry;
     this.requestLogger = requestLogger;
     this.taskWorkflow = taskWorkflow;
+    this.weatherService = weatherService;
+    this.toolExecutor = toolExecutor;
+    this.mcpRegistry = mcpRegistry;
     this.startedAt = startedAt;
     this.exactHandlers = new Map([
       ["/help", () => this.handleHelp()],
@@ -58,6 +68,7 @@ export class CommandRouter {
       ["/stats", () => this.handleStats()],
       ["/usage", () => this.handleUsage()],
       ["/workflow status", () => this.handleWorkflowStatus()],
+      ["/workflow reset", () => this.handleWorkflowReset()],
       ["/workflow run", () => this.handleWorkflowRun()],
       ["/workflow approve", () => this.handleWorkflowApprove()],
       ["/workflow retry-planning", () => this.handleWorkflowRetryPlanning()],
@@ -76,6 +87,9 @@ export class CommandRouter {
       ["/task current", () => this.handleCurrentTask()],
       ["/compress-history", () => this.handleCompressHistory()],
       ["/files", () => this.handleFiles()],
+      ["/weather tools", () => this.handleWeatherTools()],
+      ["/mcp", () => this.handleMcpList()],
+      ["/mcp reload", () => this.handleMcpReload()],
       ["/clear-files", () => this.handleClearFiles()],
       ["/clear-usage", () => this.handleClearUsage()],
       ["/clear", () => this.handleClear()],
@@ -99,6 +113,10 @@ export class CommandRouter {
         handler: (command) => this.handleWorkflowStart(command),
       },
       {
+        prefix: "/task cancel ",
+        handler: (command) => this.handleTaskCancel(command),
+      },
+      {
         prefix: "/task status ",
         handler: (command) => this.handleTaskStatus(command),
       },
@@ -109,6 +127,42 @@ export class CommandRouter {
       {
         prefix: "/task ",
         handler: (command) => this.handleTask(command),
+      },
+      {
+        prefix: "/mcp tools ",
+        handler: (command) => this.handleMcpTools(command),
+      },
+      {
+        prefix: "/mcp add ",
+        handler: (command) => this.handleMcpAdd(command),
+      },
+      {
+        prefix: "/mcp remove ",
+        handler: (command) => this.handleMcpRemove(command),
+      },
+      {
+        prefix: "/mcp enable ",
+        handler: (command) => this.handleMcpEnable(command),
+      },
+      {
+        prefix: "/mcp disable ",
+        handler: (command) => this.handleMcpDisable(command),
+      },
+      {
+        prefix: "/weather now ",
+        handler: (command) => this.handleWeatherNow(command),
+      },
+      {
+        prefix: "/weather forecast ",
+        handler: (command) => this.handleWeatherForecast(command),
+      },
+      {
+        prefix: "/weather summary ",
+        handler: (command) => this.handleWeatherSummary(command),
+      },
+      {
+        prefix: "/weather compare ",
+        handler: (command) => this.handleWeatherCompare(command),
       },
     ];
   }
@@ -306,6 +360,16 @@ export class CommandRouter {
     return { handled: true, shouldExit: false };
   }
 
+  async handleWorkflowReset() {
+    try {
+      await this.memory.clearWorkflowState();
+      console.log("Workflow сброшен.");
+    } catch (error) {
+      console.error(`Ошибка сброса workflow: ${error.message}`);
+    }
+    return { handled: true, shouldExit: false };
+  }
+
   async handleRequestLog() {
     printRequestLog(this.requestLogger.getLastRecord());
     return { handled: true, shouldExit: false };
@@ -374,6 +438,26 @@ export class CommandRouter {
     }
 
     printTask(this.memory.getTask(identifier));
+    return { handled: true, shouldExit: false };
+  }
+
+  async handleTaskCancel(command) {
+    const identifier = command.slice("/task cancel ".length).trim();
+    if (!identifier) {
+      console.log("Использование: /task cancel <id>");
+      return { handled: true, shouldExit: false };
+    }
+    try {
+      const task = await this.memory.updateTaskStatus(identifier, "отменена");
+      // Reset workflow if this task was active in it
+      const workflow = this.memory.getWorkflowState?.();
+      if (workflow?.activeTaskId === task.id) {
+        await this.memory.clearWorkflowState();
+      }
+      printTaskUpdate(task, "Задача отменена");
+    } catch (error) {
+      console.error(`Ошибка отмены задачи: ${error.message}`);
+    }
     return { handled: true, shouldExit: false };
   }
 
@@ -543,6 +627,255 @@ export class CommandRouter {
     console.log(
       "История, статистика токенов и рабочая память очищены. Долговременная память сохранена.",
     );
+    return { handled: true, shouldExit: false };
+  }
+
+  ensureWeatherEnabled() {
+    if (!this.weatherService?.isEnabled()) {
+      throw new Error(
+        "Weather MCP not configured. Set WEATHER_MCP_COMMAND and optional WEATHER_MCP_ARGS.",
+      );
+    }
+  }
+
+  parseWeatherCoords(tokens) {
+    const lat = parseFloat(tokens[0]);
+    const lon = parseFloat(tokens[1]);
+    if (isNaN(lat) || isNaN(lon)) return null;
+    return { lat, lon };
+  }
+
+  async handleWeatherTools() {
+    try {
+      this.ensureWeatherEnabled();
+      const result = await this.weatherService.listTools();
+      printWeatherTools(result);
+    } catch (error) {
+      console.error(`Ошибка weather tools: ${error.message}`);
+    }
+    return { handled: true, shouldExit: false };
+  }
+
+  async handleWeatherNow(command) {
+    // /weather now <lat> <lon> [lang]
+    const tokens = command.slice("/weather now ".length).trim().split(/\s+/);
+    const coords = this.parseWeatherCoords(tokens);
+    if (!coords) {
+      console.log("Использование: /weather now <lat> <lon> [lang]");
+      return { handled: true, shouldExit: false };
+    }
+    const lang = tokens[2] || undefined;
+    try {
+      this.ensureWeatherEnabled();
+      const result = await this.weatherService.getCurrentWeather(coords.lat, coords.lon, lang);
+      printWeatherResult("=== Текущая погода ===", result);
+    } catch (error) {
+      console.error(`Ошибка weather now: ${error.message}`);
+    }
+    return { handled: true, shouldExit: false };
+  }
+
+  async handleWeatherForecast(command) {
+    // /weather forecast <lat> <lon> [days] [lang]
+    const tokens = command.slice("/weather forecast ".length).trim().split(/\s+/);
+    const coords = this.parseWeatherCoords(tokens);
+    if (!coords) {
+      console.log("Использование: /weather forecast <lat> <lon> [days] [lang]");
+      return { handled: true, shouldExit: false };
+    }
+    const days = tokens[2] && !isNaN(Number(tokens[2])) ? Number(tokens[2]) : undefined;
+    const lang = days !== undefined ? tokens[3] : tokens[2];
+    try {
+      this.ensureWeatherEnabled();
+      const result = await this.weatherService.getWeatherForecast(coords.lat, coords.lon, { days, lang });
+      printWeatherResult("=== Прогноз погоды ===", result);
+    } catch (error) {
+      console.error(`Ошибка weather forecast: ${error.message}`);
+    }
+    return { handled: true, shouldExit: false };
+  }
+
+  async handleWeatherSummary(command) {
+    // /weather summary <lat> <lon> [lang]
+    const tokens = command.slice("/weather summary ".length).trim().split(/\s+/);
+    const coords = this.parseWeatherCoords(tokens);
+    if (!coords) {
+      console.log("Использование: /weather summary <lat> <lon> [lang]");
+      return { handled: true, shouldExit: false };
+    }
+    const lang = tokens[2] || undefined;
+    try {
+      this.ensureWeatherEnabled();
+      const result = await this.weatherService.getWeatherSummary(coords.lat, coords.lon, lang);
+      printWeatherResult("=== Сводка погоды ===", result);
+    } catch (error) {
+      console.error(`Ошибка weather summary: ${error.message}`);
+    }
+    return { handled: true, shouldExit: false };
+  }
+
+  async handleWeatherCompare(command) {
+    // /weather compare <lat1> <lon1> <lat2> <lon2> [lang]
+    const tokens = command.slice("/weather compare ".length).trim().split(/\s+/);
+    if (tokens.length < 4) {
+      console.log("Использование: /weather compare <lat1> <lon1> <lat2> <lon2> [lang]");
+      return { handled: true, shouldExit: false };
+    }
+    const first = this.parseWeatherCoords(tokens);
+    const second = this.parseWeatherCoords(tokens.slice(2));
+    if (!first || !second) {
+      console.log("Некорректные координаты.");
+      return { handled: true, shouldExit: false };
+    }
+    const lang = tokens[4] || undefined;
+    try {
+      this.ensureWeatherEnabled();
+      const result = await this.weatherService.compareWeather(first, second, lang);
+      printWeatherResult("=== Сравнение погоды ===", result);
+    } catch (error) {
+      console.error(`Ошибка weather compare: ${error.message}`);
+    }
+    return { handled: true, shouldExit: false };
+  }
+
+  async handleMcpList() {
+    const toolServers = this.toolExecutor?.listServers() ?? [];
+    const regEntries = this.mcpRegistry?.list() ?? [];
+    // Merge registry metadata (transport, url, command) into tool server list
+    const servers = toolServers.map((s) => {
+      const reg = regEntries.find((e) => e.name === s.name);
+      return { ...s, transport: reg?.transport, url: reg?.url, command: reg?.command };
+    });
+    printMcpServers(servers);
+    return { handled: true, shouldExit: false };
+  }
+
+  async handleMcpTools(command) {
+    const serverName = command.slice("/mcp tools ".length).trim();
+    if (!serverName) {
+      console.log("Использование: /mcp tools <name>");
+      return { handled: true, shouldExit: false };
+    }
+    const tools = this.toolExecutor?.getServerTools(serverName) ?? [];
+    if (!tools.length) {
+      console.log(`Сервер '${serverName}' не найден или инструментов нет.`);
+      console.log("Список серверов: /mcp");
+    } else {
+      printMcpTools(serverName, tools);
+    }
+    return { handled: true, shouldExit: false };
+  }
+
+  async handleMcpAdd(command) {
+    const args = command.slice("/mcp add ".length).trim().split(/\s+/);
+    const name = args[0];
+    if (!name) {
+      console.log("Использование: /mcp add <name> --url <url>");
+      console.log("              /mcp add <name> --command <cmd> [--args <json-array>]");
+      return { handled: true, shouldExit: false };
+    }
+    if (!this.mcpRegistry) {
+      console.log("McpRegistry не подключён.");
+      return { handled: true, shouldExit: false };
+    }
+    const def = { name };
+    const urlIdx = args.indexOf("--url");
+    const cmdIdx = args.indexOf("--command");
+    const argsIdx = args.indexOf("--args");
+    if (urlIdx !== -1) def.url = args[urlIdx + 1];
+    if (cmdIdx !== -1) def.command = args[cmdIdx + 1];
+    if (argsIdx !== -1) {
+      try { def.args = JSON.parse(args[argsIdx + 1]); } catch { def.args = [args[argsIdx + 1]]; }
+    }
+    if (!def.url && !def.command) {
+      console.log("Укажите --url или --command");
+      return { handled: true, shouldExit: false };
+    }
+    try {
+      await this.mcpRegistry.add(def);
+      // Reload tool executor to pick up new server
+      if (this.toolExecutor) {
+        this.toolExecutor.services = [
+          ...this.toolExecutor.services.filter((s) => s.name !== name),
+          ...this.mcpRegistry.getEnabledServices().filter((s) => s.name === name),
+        ];
+        await this.toolExecutor.initialize();
+      }
+      console.log(`✓ Сервер '${name}' добавлен и подключён.`);
+    } catch (err) {
+      console.log(`Ошибка: ${err.message}`);
+    }
+    return { handled: true, shouldExit: false };
+  }
+
+  async handleMcpRemove(command) {
+    const name = command.slice("/mcp remove ".length).trim();
+    if (!name || !this.mcpRegistry) {
+      console.log("Использование: /mcp remove <name>");
+      return { handled: true, shouldExit: false };
+    }
+    try {
+      await this.mcpRegistry.remove(name);
+      if (this.toolExecutor) {
+        this.toolExecutor.services = this.toolExecutor.services.filter((s) => s.name !== name);
+        await this.toolExecutor.initialize();
+      }
+      console.log(`✓ Сервер '${name}' удалён.`);
+    } catch (err) {
+      console.log(`Ошибка: ${err.message}`);
+    }
+    return { handled: true, shouldExit: false };
+  }
+
+  async handleMcpEnable(command) {
+    return this._handleMcpToggle(command.slice("/mcp enable ".length).trim(), true);
+  }
+
+  async handleMcpDisable(command) {
+    return this._handleMcpToggle(command.slice("/mcp disable ".length).trim(), false);
+  }
+
+  async _handleMcpToggle(name, enabled) {
+    if (!name || !this.mcpRegistry) {
+      console.log(`Использование: /mcp ${enabled ? "enable" : "disable"} <name>`);
+      return { handled: true, shouldExit: false };
+    }
+    try {
+      await this.mcpRegistry.setEnabled(name, enabled);
+      if (this.toolExecutor) {
+        const updated = this.mcpRegistry.getEnabledServices();
+        this.toolExecutor.services = [
+          ...this.toolExecutor.services.filter((s) => !this.mcpRegistry.list().find((e) => e.name === s.name)),
+          ...updated,
+        ];
+        await this.toolExecutor.initialize();
+      }
+      console.log(`✓ Сервер '${name}' ${enabled ? "включён" : "отключён"}.`);
+    } catch (err) {
+      console.log(`Ошибка: ${err.message}`);
+    }
+    return { handled: true, shouldExit: false };
+  }
+
+  async handleMcpReload() {
+    if (!this.mcpRegistry) {
+      console.log("McpRegistry не подключён.");
+      return { handled: true, shouldExit: false };
+    }
+    try {
+      await this.mcpRegistry.load();
+      if (this.toolExecutor) {
+        this.toolExecutor.services = [
+          ...this.toolExecutor.services.filter((s) => !this.mcpRegistry.list().find((e) => e.name === s.name)),
+          ...this.mcpRegistry.getEnabledServices(),
+        ];
+        await this.toolExecutor.initialize();
+      }
+      console.log("✓ Конфиг перечитан, серверы переподключены.");
+      printMcpServers(this.toolExecutor?.listServers() ?? []);
+    } catch (err) {
+      console.log(`Ошибка: ${err.message}`);
+    }
     return { handled: true, shouldExit: false };
   }
 

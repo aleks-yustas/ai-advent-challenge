@@ -10,6 +10,11 @@ export function classifyMessageIntent(prompt, { currentTask = null } = {}) {
   const raw = normalizeText(prompt);
   const text = raw.toLowerCase();
 
+  const workflowRequestPatterns = [
+    /(задача|workflow|запусти workflow|создай задачу|добавь задачу|планируй|начни задачу)/iu,
+    /\b(task|start workflow|create task|add task)\b/i,
+  ];
+
   const taskRequestPatterns = [
     /(напиши|сделай|подготовь|сгенерируй|проверь|создай|добавь|измени|исправь|реализуй|проанализируй|составь|собери|перепиши|обнови|настрой)/iu,
     /\b(write|build|create|implement|generate|check|analyze|update|fix|configure)\b/i,
@@ -28,6 +33,7 @@ export function classifyMessageIntent(prompt, { currentTask = null } = {}) {
   ];
 
   const isQuestion = raw.endsWith("?");
+  const hasWorkflowVerb = hasAny(raw, workflowRequestPatterns);
   const hasTaskVerb = hasAny(raw, taskRequestPatterns);
   const hasContinueVerb = hasAny(raw, continuePatterns);
   const hasMemoryUpdateVerb = hasAny(raw, memoryUpdatePatterns);
@@ -38,6 +44,14 @@ export function classifyMessageIntent(prompt, { currentTask = null } = {}) {
       .split(/\s+/)
       .filter(Boolean)
       .some((part) => text.includes(part));
+
+  if (hasWorkflowVerb) {
+    return {
+      kind: "task_request",
+      label: "Task Request",
+      reason: "explicit workflow keyword",
+    };
+  }
 
   if (hasMemoryUpdateVerb && !hasTaskVerb && !hasContinueVerb) {
     return {

@@ -2,6 +2,9 @@ import { JsonStore } from "./json-store.js";
 import {
   buildMemoryContextMessage,
   buildMemoryContextMessages,
+  buildMemoryIndex,
+  buildMemoryIndexMessage,
+  buildMemorySection,
   createDefaultMemoryState,
   getMemoryStats,
   hasMemoryState,
@@ -60,7 +63,23 @@ export class MemoryService {
   }
 
   getContextMessages(options = {}) {
+    if (options.contextProfile === "index") {
+      const msg = buildMemoryIndexMessage(this.state, { hasWeatherContext: options.hasWeatherContext });
+      return msg ? [msg] : [];
+    }
     return buildMemoryContextMessages(this.state, options);
+  }
+
+  getMemoryIndex() {
+    return buildMemoryIndex(this.state);
+  }
+
+  getMemoryIndexMessage(options = {}) {
+    return buildMemoryIndexMessage(this.state, options);
+  }
+
+  getMemorySection(name) {
+    return buildMemorySection(this.state, name);
   }
 
   getProjectPolicy() {

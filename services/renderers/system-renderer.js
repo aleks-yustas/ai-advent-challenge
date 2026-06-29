@@ -38,8 +38,9 @@ export function printHelp() {
   console.log("/tasks done Выполненные задачи");
   console.log("/task current Текущая активная задача");
   console.log("/task <id> Детали задачи");
+  console.log("/task cancel <id>          Отменить задачу");
   console.log("/task status <id> <status> Обновить статус задачи");
-  console.log("/task result <id> <text> Обновить результат задачи");
+  console.log("/task result <id> <text>   Обновить результат задачи");
   console.log(sectionTitle("=== Workflow ==="));
   console.log("/workflow status Статус state machine");
   console.log("/workflow start <id> Запустить planning для задачи");
@@ -47,6 +48,7 @@ export function printHelp() {
   console.log("/workflow approve Подтвердить завершение этапа и перейти дальше");
   console.log("/workflow retry-planning Повторить planning заново");
   console.log("/workflow back-planning Вернуть execution/validation в planning");
+  console.log("/workflow reset         Сбросить активный workflow");
   console.log(
     "/compress-history Сжать текущую историю в facts и оставить последние 5 сообщений",
   );
@@ -55,6 +57,21 @@ export function printHelp() {
   console.log("/attach-folder <path> Подключить папку");
   console.log("/files     Подключенные файлы");
   console.log("/clear-files Очистить файловый контекст");
+  console.log(sectionTitle("=== Weather MCP ==="));
+  console.log("/weather tools   Список инструментов MCP сервера погоды");
+  console.log("/weather now <lat> <lon> [lang]  Текущая погода");
+  console.log("/weather forecast <lat> <lon> [days] [lang]  Прогноз");
+  console.log("/weather summary <lat> <lon> [lang]  Краткая сводка");
+  console.log("/weather compare <lat1> <lon1> <lat2> <lon2> [lang]  Сравнить две точки");
+  console.log(sectionTitle("=== MCP Servers ==="));
+  console.log("/mcp                        Список серверов");
+  console.log("/mcp tools <name>           Инструменты сервера");
+  console.log("/mcp add <name> --url <url> Добавить HTTP сервер");
+  console.log("/mcp add <name> --command <cmd> [--args '[...]']  Добавить stdio сервер");
+  console.log("/mcp enable <name>          Включить сервер");
+  console.log("/mcp disable <name>         Отключить сервер");
+  console.log("/mcp remove <name>          Удалить сервер");
+  console.log("/mcp reload                 Перечитать конфиг и переподключить");
   console.log(sectionTitle("=== Service ==="));
   console.log("/clear-usage Очистить статистику токенов");
   console.log("/clear     Очистить историю");
@@ -103,6 +120,99 @@ export function printInfo({
   }
 
   console.log("");
+}
+
+export function printWeatherResult(title, data) {
+  console.log("");
+  console.log(sectionTitle(title));
+  if (data?.error) {
+    console.log(`Ошибка: [${data.error.code}] ${data.error.message}`);
+  } else if (typeof data === "string") {
+    console.log(data);
+  } else {
+    console.log(JSON.stringify(data, null, 2));
+  }
+  console.log("");
+}
+
+export function printMcpServers(servers) {
+  console.log("");
+  console.log(sectionTitle("=== MCP Servers ==="));
+  if (!servers.length) {
+    console.log("Нет подключённых серверов.");
+    console.log("");
+    return;
+  }
+  for (const s of servers) {
+    const status = s.enabled ? colorize("✓", ANSI.green) : colorize("✗", ANSI.red);
+    const transport = s.transport ? colorize(`[${s.transport}]`, ANSI.dim ?? "") : "";
+    const addr = s.url ? ` ${s.url}` : s.command ? ` ${s.command}` : "";
+    console.log(`${status} ${s.name}  ${transport}${addr}  (${s.toolCount} tools)`);
+  }
+  console.log("");
+  console.log("Инструменты сервера: /mcp tools <name>");
+  console.log("");
+}
+
+export function printMcpTools(serverName, tools) {
+  console.log("");
+  console.log(sectionTitle(`=== ${serverName} tools ===`));
+  if (!tools.length) {
+    console.log("Инструменты не найдены.");
+    console.log("");
+    return;
+  }
+  for (const tool of tools) {
+    const properties = tool.inputSchema?.properties || {};
+    const required = new Set(tool.inputSchema?.required || []);
+    const args = Object.entries(properties).map(([name, schema]) => {
+      const type = schema?.type || "any";
+      return required.has(name) ? `${name}:${type}` : `${name}?:${type}`;
+    });
+    console.log(`- ${tool.name}`);
+    console.log(`  ${tool.description}`);
+    if (args.length) console.log(`  args: ${args.join(", ")}`);
+    console.log("");
+  }
+}
+
+export function printWeatherTools(result) {
+  const tools = Array.isArray(result?.tools) ? result.tools : [];
+
+  console.log("");
+  console.log(sectionTitle("=== Weather Tools ==="));
+
+  if (!tools.length) {
+    console.log("Инструменты не найдены.");
+    console.log("");
+    return;
+  }
+
+  for (const tool of tools) {
+    const name = tool?.name || "unknown";
+    const description = tool?.description || "Без описания.";
+    const properties = tool?.inputSchema?.properties || {};
+    const required = new Set(tool?.inputSchema?.required || []);
+    const argEntries = Object.entries(properties);
+
+    console.log(`- ${name}`);
+    console.log(`  ${description}`);
+
+    if (!argEntries.length) {
+      console.log("  args: none");
+      console.log("");
+      continue;
+    }
+
+    const args = argEntries.map(([argName, schema]) => {
+      const type = schema?.type || "any";
+      const suffix = required.has(argName) ? "" : "?";
+      return `${argName}:${type}${suffix}`;
+    });
+
+    console.log(`  args: ${args.join(", ")}`);
+    console.log("");
+  }
 }
 
 export function printHistory(history) {

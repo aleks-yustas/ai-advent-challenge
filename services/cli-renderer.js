@@ -22,6 +22,10 @@ export {
   printStats,
   printFiles,
   printAgentAnswer,
+  printWeatherResult,
+  printWeatherTools,
+  printMcpServers,
+  printMcpTools,
 } from "./renderers/system-renderer.js";
 export {
   printUsage,
@@ -40,4 +44,5 @@ export {
   printWorkflowProgress,
   printWorkflowBlocked,
   printWorkflowRejected,
+  clearStatusLine,
 } from "./renderers/workflow-renderer.js";
