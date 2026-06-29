@@ -1,0 +1,25 @@
+[
+  {
+    "name": "threshold",
+    "url": "http://localhost:3001",
+    "enabled": true
+  },
+  {
+    "name": "notifier",
+    "url": "http://localhost:3002",
+    "enabled": true
+  },
+  {
+    "name": "filesystem-log",
+    "command": "node",
+    "args": [
+      "/Users/ustinov/projects/ai-advent-challenge/mcp-servers/filesystem-log/index.js"
+    ],
+    "enabled": true
+  },
+  {
+    "name": "mdn",
+    "enabled": true,
+    "url": "https://mcp.mdn.mozilla.net"
+  }
+]

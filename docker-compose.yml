@@ -1,0 +1,30 @@
+services:
+  threshold:
+    image: node:20-slim
+    container_name: threshold-mcp
+    working_dir: /app
+    volumes:
+      - .:/app
+    environment:
+      MCP_TRANSPORT: http
+      PORT: 3001
+    ports:
+      - "3001:3001"
+    command: node mcp-servers/threshold/index.js
+    restart: unless-stopped
+
+  notifier:
+    image: node:20-slim
+    container_name: notifier-mcp
+    working_dir: /app
+    volumes:
+      - .:/app
+    env_file:
+      - .env
+    environment:
+      MCP_TRANSPORT: http
+      PORT: 3002
+    ports:
+      - "3002:3002"
+    command: node mcp-servers/notifier/index.js
+    restart: unless-stopped
