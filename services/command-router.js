@@ -44,6 +44,7 @@ export class CommandRouter {
     weatherService = null,
     toolExecutor = null,
     mcpRegistry = null,
+    ragService = null,
     startedAt,
   }) {
     this.config = config;
@@ -58,6 +59,7 @@ export class CommandRouter {
     this.weatherService = weatherService;
     this.toolExecutor = toolExecutor;
     this.mcpRegistry = mcpRegistry;
+    this.ragService = ragService;
     this.startedAt = startedAt;
     this.exactHandlers = new Map([
       ["/help", () => this.handleHelp()],
@@ -94,6 +96,10 @@ export class CommandRouter {
       ["/clear-usage", () => this.handleClearUsage()],
       ["/clear", () => this.handleClear()],
       ["/exit", () => this.handleExit()],
+      ["/rag on", () => this.handleRagOn()],
+      ["/rag off", () => this.handleRagOff()],
+      ["/rag status", () => this.handleRagStatus()],
+      ["/rag eval", () => this.handleRagEval()],
     ]);
     this.prefixHandlers = [
       {
@@ -147,6 +153,10 @@ export class CommandRouter {
       {
         prefix: "/mcp disable ",
         handler: (command) => this.handleMcpDisable(command),
+      },
+      {
+        prefix: "/rag compare ",
+        handler: (command) => this.handleRagCompare(command),
       },
       {
         prefix: "/weather now ",
@@ -876,6 +886,170 @@ export class CommandRouter {
     } catch (err) {
       console.log(`Ошибка: ${err.message}`);
     }
+    return { handled: true, shouldExit: false };
+  }
+
+  async handleRagOn() {
+    if (!this.ragService) {
+      console.log("RAG не инициализирован. Проверьте подключение к базе данных и Ollama.");
+      return { handled: true, shouldExit: false };
+    }
+    if (!this.ragService.isEnabled()) {
+      console.log("RAG недоступен (нет БД или Ollama). Статус: /rag status");
+      return { handled: true, shouldExit: false };
+    }
+    this.ragService.active = true;
+    console.log(`RAG включён. Стратегия: ${this.ragService.strategy}, чанков в индексе: ${this.ragService.index.length}`);
+    return { handled: true, shouldExit: false };
+  }
+
+  async handleRagOff() {
+    if (this.ragService) this.ragService.active = false;
+    console.log("RAG отключён. Агент работает без дополнительного контекста.");
+    return { handled: true, shouldExit: false };
+  }
+
+  async handleRagStatus() {
+    if (!this.ragService) {
+      console.log("RAG не инициализирован.");
+    } else {
+      const state = this.ragService.active ? "включён" : "отключён";
+      const count = this.ragService.index.length;
+      const enabled = this.ragService.isEnabled();
+      console.log(`RAG ${state} | Доступен: ${enabled ? "да" : "нет"} | Стратегия: ${this.ragService.strategy} | Чанков: ${count} | topK: ${this.ragService.topK}`);
+    }
+    return { handled: true, shouldExit: false };
+  }
+
+  async handleRagCompare(command) {
+    const question = command.slice("/rag compare ".length).trim();
+    if (!question) {
+      console.log("Использование: /rag compare <вопрос>");
+      return { handled: true, shouldExit: false };
+    }
+    if (!this.ragService?.isEnabled()) {
+      console.log("RAG недоступен.");
+      return { handled: true, shouldExit: false };
+    }
+
+    const llm = this._llm;
+    if (!llm) {
+      console.log("LLM не передан в CommandRouter. Добавьте llm в конструктор.");
+      return { handled: true, shouldExit: false };
+    }
+
+    console.log(`\nВопрос: ${question}\n`);
+
+    // Ответ без RAG
+    console.log("─".repeat(60));
+    console.log("БЕЗ RAG");
+    console.log("─".repeat(60));
+    try {
+      const resultNoRag = await llm.request({
+        messages: [
+          { role: "system", content: "Ты помощник по технической документации Infinet Wireless. Отвечай кратко и по делу." },
+          { role: "user", content: question },
+        ],
+        prompt: question,
+        operation: "rag-compare-no-rag",
+      });
+      console.log(resultNoRag.text);
+    } catch (err) {
+      console.log(`Ошибка: ${err.message}`);
+    }
+
+    // Ответ с RAG
+    console.log("\n" + "─".repeat(60));
+    console.log("С RAG");
+    console.log("─".repeat(60));
+    try {
+      const chunks = await this.ragService.search(question);
+      const context = this.ragService.buildContext(chunks);
+
+      console.log(`Найдено чанков: ${chunks.length}`);
+      for (const c of chunks) {
+        console.log(`  • [${(c.score * 100).toFixed(1)}%] ${c.title}${c.section ? ` › ${c.section}` : ""} (${c.chunk_type})`);
+      }
+      console.log("");
+
+      const systemWithRag = `Ты помощник по технической документации Infinet Wireless. Отвечай на основе предоставленного контекста.
+
+Релевантные фрагменты документации:
+${context}`;
+
+      const resultRag = await llm.request({
+        messages: [
+          { role: "system", content: systemWithRag },
+          { role: "user", content: question },
+        ],
+        prompt: question,
+        operation: "rag-compare-with-rag",
+      });
+      console.log(resultRag.text);
+    } catch (err) {
+      console.log(`Ошибка: ${err.message}`);
+    }
+    console.log("");
+    return { handled: true, shouldExit: false };
+  }
+
+  async handleRagEval() {
+    if (!this.ragService?.isEnabled()) {
+      console.log("RAG недоступен.");
+      return { handled: true, shouldExit: false };
+    }
+    const llm = this._llm;
+    if (!llm) {
+      console.log("LLM не передан в CommandRouter.");
+      return { handled: true, shouldExit: false };
+    }
+
+    const { readFile } = await import("node:fs/promises");
+    const { resolve } = await import("node:path");
+    const evalPath = resolve("tasks/rag-eval.json");
+    let evalData;
+    try {
+      evalData = JSON.parse(await readFile(evalPath, "utf-8"));
+    } catch {
+      console.log("Не удалось загрузить tasks/rag-eval.json");
+      return { handled: true, shouldExit: false };
+    }
+
+    console.log(`\n${"═".repeat(62)}`);
+    console.log("  RAG Eval — 10 контрольных вопросов");
+    console.log(`${"═".repeat(62)}\n`);
+
+    for (const q of evalData.questions) {
+      console.log(`[${q.id}/10] ${q.question}`);
+      console.log(`Ожидание: ${q.expected}`);
+      console.log("─".repeat(62));
+
+      try {
+        const chunks = await this.ragService.search(q.question, evalData.topK);
+        const context = this.ragService.buildContext(chunks);
+
+        // Источники
+        for (const c of chunks) {
+          console.log(`  [${(c.score * 100).toFixed(1)}%] ${c.title}${c.section ? ` › ${c.section}` : ""} (${c.chunk_type})`);
+        }
+
+        const systemWithRag = `Ты помощник по технической документации Infinet Wireless. Отвечай кратко на основе контекста.\n\nКонтекст:\n${context}`;
+        const resultRag = await llm.request({
+          messages: [
+            { role: "system", content: systemWithRag },
+            { role: "user", content: q.question },
+          ],
+          prompt: q.question,
+          operation: "rag-eval",
+        });
+
+        console.log(`\nОтвет с RAG:\n${resultRag.text}`);
+      } catch (err) {
+        console.log(`Ошибка: ${err.message}`);
+      }
+      console.log(`\n${"═".repeat(62)}\n`);
+    }
+
     return { handled: true, shouldExit: false };
   }
 

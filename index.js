@@ -38,6 +38,7 @@ import { RequestLogger } from "./services/request-logger.js";
 import { TokenAccountingService } from "./services/token-accounting.js";
 import { TaskWorkflowService } from "./services/task-workflow.js";
 import { TaskPolicyService } from "./services/task-policy.js";
+import { RagService } from "./services/rag-service.js";
 
 dotenv.config({ quiet: true });
 
@@ -158,6 +159,14 @@ async function main() {
   );
   await toolExecutor.initialize();
 
+  const ragService = new RagService();
+  const ragInitResult = await ragService.initialize();
+  if (ragInitResult.ok) {
+    console.log(`RAG загружен: ${ragInitResult.chunks} чанков. Включите командой /rag on`);
+  } else {
+    console.log(`RAG недоступен: ${ragInitResult.error}`);
+  }
+
   const agent = new AssistantAgent({
     config: agentConfig,
     llm,
@@ -169,6 +178,7 @@ async function main() {
     taskPolicy,
     statusReporter: workflowStatusReporter,
     toolExecutor,
+    ragService,
   });
 
   const commandRouter = new CommandRouter({
@@ -184,8 +194,10 @@ async function main() {
     weatherService,
     toolExecutor,
     mcpRegistry,
+    ragService,
     startedAt,
   });
+  commandRouter._llm = llm;
 
   const rl = readline.createInterface({
     input,
@@ -210,6 +222,7 @@ async function main() {
     scheduler.stop();
     await weatherService.close();
     await mcpRegistry.close();
+    ragService.close();
     rl.close();
     console.log("До свидания!");
   }

@@ -1,0 +1,77 @@
+{
+  "description": "Набор контрольных вопросов для оценки RAG (документация Infinet Wireless)",
+  "strategy": "elements",
+  "topK": 5,
+  "questions": [
+    {
+      "id": 1,
+      "question": "Как сбросить коммутатор Infinet к заводским настройкам?",
+      "expected": "Выполнить команду reset factory или аналогичную из документации по коммутатору",
+      "expected_sources": ["MAC Switch", "Factory Reset", "Коммутатор"],
+      "chunk_types": ["code", "text"]
+    },
+    {
+      "id": 2,
+      "question": "Как настроить VLAN на порту коммутатора?",
+      "expected": "Описание процедуры тегирования портов и создания VLAN через CLI или веб-интерфейс",
+      "expected_sources": ["VLAN", "MAC Switch"],
+      "chunk_types": ["code", "text"]
+    },
+    {
+      "id": 3,
+      "question": "Какие режимы работы поддерживает радиомодуль?",
+      "expected": "AP (Access Point), CPE (Customer Premises Equipment) и другие режимы",
+      "expected_sources": ["Radio", "Wireless", "режимы"],
+      "chunk_types": ["text"]
+    },
+    {
+      "id": 4,
+      "question": "Как обновить прошивку на устройстве Infinet?",
+      "expected": "Загрузка образа через веб-интерфейс или TFTP, команды upgrade/firmware",
+      "expected_sources": ["Firmware", "Upgrade", "прошивка"],
+      "chunk_types": ["code", "text", "warning"]
+    },
+    {
+      "id": 5,
+      "question": "Какие предостережения нужно учитывать при настройке QoS?",
+      "expected": "Информация о приоритетах трафика, предупреждения об изменении настроек по умолчанию",
+      "expected_sources": ["QoS", "Quality of Service"],
+      "chunk_types": ["warning", "note"]
+    },
+    {
+      "id": 6,
+      "question": "Как посмотреть статистику трафика на интерфейсе?",
+      "expected": "Команда show interface statistics или аналог в веб-интерфейсе",
+      "expected_sources": ["Statistics", "Interface", "трафик"],
+      "chunk_types": ["code", "text"]
+    },
+    {
+      "id": 7,
+      "question": "Как настроить SNMP для мониторинга устройства?",
+      "expected": "Настройка community string, трапов, OID для мониторинга",
+      "expected_sources": ["SNMP", "Monitoring"],
+      "chunk_types": ["code", "text"]
+    },
+    {
+      "id": 8,
+      "question": "Что такое MINT и как он работает в Infinet?",
+      "expected": "MINT — проприетарный протокол Infinet для связи между устройствами, описание принципа работы",
+      "expected_sources": ["MINT", "protocol"],
+      "chunk_types": ["text", "note"]
+    },
+    {
+      "id": 9,
+      "question": "Как настроить резервирование канала (failover)?",
+      "expected": "Настройка резервного канала, условия переключения, команды конфигурации",
+      "expected_sources": ["Failover", "Backup", "резервирование"],
+      "chunk_types": ["text", "code"]
+    },
+    {
+      "id": 10,
+      "question": "Каковы параметры безопасности беспроводного канала?",
+      "expected": "WPA2/AES шифрование, ключи аутентификации, настройка безопасности на уровне RF",
+      "expected_sources": ["Security", "Encryption", "безопасность"],
+      "chunk_types": ["text", "warning"]
+    }
+  ]
+}

@@ -44,6 +44,7 @@ export class AssistantAgent {
     taskPolicy,
     statusReporter = null,
     toolExecutor = null,
+    ragService = null,
   }) {
     this.config = config;
     this.llm = llm;
@@ -55,6 +56,7 @@ export class AssistantAgent {
     this.taskPolicy = taskPolicy;
     this.statusReporter = statusReporter;
     this.toolExecutor = toolExecutor;
+    this.ragService = ragService;
     this.history = contextAssembler.history;
   }
 
@@ -175,7 +177,7 @@ export class AssistantAgent {
     // When tools are available, replace full memory blocks with a compact index.
     // The agent calls get_memory(sections) to load only what it needs.
     const contextProfile = hasTools ? "index" : (isTaskIntent ? "task" : "light");
-    const context = this.contextAssembler.assemble({
+    let context = this.contextAssembler.assemble({
       includeTaskContext: isTaskIntent && !hasTools,
       contextProfile,
       recentMessagesLimit: hasTools ? 2 : (isTaskIntent ? 5 : 3),
@@ -188,6 +190,28 @@ export class AssistantAgent {
     const slimMessages = context.messages.filter(
       (m) => m.role === "system" || m === context.messages.at(-1),
     );
+
+    // Inject RAG context into last system message when RAG is active
+    let ragChunks = [];
+    if (this.ragService?.isEnabled() && this.ragService?.active) {
+      try {
+        this.reportStatus("RAG поиск", "Ищу релевантные фрагменты документации...");
+        ragChunks = await this.ragService.search(prompt);
+        if (ragChunks.length) {
+          const ragContext = this.ragService.buildContext(ragChunks);
+          const ragNote = `\n\n---\nРелевантные фрагменты документации (RAG):\n${ragContext}\n---`;
+          // Append to system message
+          const msgs = [...context.messages];
+          const sysIdx = msgs.findIndex((m) => m.role === "system");
+          if (sysIdx !== -1) {
+            msgs[sysIdx] = { ...msgs[sysIdx], content: msgs[sysIdx].content + ragNote };
+          }
+          context = { ...context, messages: msgs };
+        }
+      } catch (ragErr) {
+        console.warn(`RAG search failed: ${ragErr.message}`);
+      }
+    }
 
     try {
       const tools = this.toolExecutor?.getToolDefinitions() ?? [];
