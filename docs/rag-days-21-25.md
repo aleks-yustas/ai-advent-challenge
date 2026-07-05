@@ -131,13 +131,25 @@ elements: 1345 чанков
 > Reranker: `BAAI/bge-reranker-v2-m3` — мультиязычная cross-encoder модель (~2.3 ГБ).
 > Поддерживает русский нативно. Запускается как отдельный Python-сервис рядом с агентом.
 
+### Окружение
+
+**Платформа:** Mac Pro M1 (arm64), Python 3.12  
+**venv:** `rag-indexer/.venv` (Python 3.12, не использовать 3.14 — слишком свежий)  
+**Ключевые пакеты:** `sentence-transformers`, `transformers 5.x`, `torch`
+
+Почему `CrossEncoder`, а не `FlagReranker` (родная библиотека BAAI):  
+`FlagEmbedding` жёстко завязан на `transformers==4.44.2` и с transformers 5.x падает на `XLMRobertaTokenizer`. `sentence-transformers` работает с 5.x корректно и даёт те же веса модели.
+
+Модель кэшируется в `~/.cache/huggingface` — переживает пересоздание venv.
+
 ### Запуск BGE-сервиса
 
 ```bash
 cd rag-indexer
-python3 reranker_service.py          # загружает модель и слушает :5001
-# или с кастомным портом:
-RERANKER_PORT=5001 python3 reranker_service.py
+source .venv/bin/activate
+python3 reranker_service.py                    # CPU, порт 5001
+RERANKER_DEVICE=mps python3 reranker_service.py   # MPS (M1 GPU, проверить на NaN)
+RERANKER_PORT=5002 python3 reranker_service.py    # другой порт
 ```
 
 Агент проверяет доступность сервиса при старте (`GET /health`). Если сервис недоступен — автоматически переключается на heuristic reranker.
@@ -167,7 +179,7 @@ retrieve_top_N  →  [filter]  →  rerank  →  final_top_K → LLM
 
 ### BGE cross-encoder vs heuristic
 
-**BGE (`BAAI/bge-reranker-v2-m3`):** получает пары `(query, chunk)`, вычисляет score через cross-attention (понимает смысл). Нормализуется сигмоидой в `[0, 1]`. Один батч-вызов на все кандидаты.
+**BGE (`BAAI/bge-reranker-v2-m3`):** получает пары `(query, chunk)`, вычисляет score через cross-attention (понимает смысл). Скоры уже в `[0, 1]` — сигмоида встроена в `CrossEncoder.predict()`, normalize не нужен. Один батч-вызов на все кандидаты.
 
 **Heuristic (запасной):** `0.65 × cosine + 0.25 × keyword_overlap + 0.10 × type_boost`. Работает без Python-сервиса, мгновенно.
 
