@@ -306,13 +306,37 @@ export class RagService {
       };
     }
 
+    // Сопоставляем title из ответа модели с source-путями из чанков
+    const titleToSource = new Map();
+    for (const c of chunks) {
+      if (c.title && c.source && !titleToSource.has(c.title)) {
+        titleToSource.set(c.title, c.source);
+      }
+    }
+
+    const rawSources = parsed.sources ?? [];
+    const sources = rawSources.map((title) => ({
+      title: typeof title === "string" ? title : title.title,
+      path: titleToSource.get(typeof title === "string" ? title : title.title) ?? null,
+    }));
+
+    // Для документов, на которые модель не сослалась, тоже строим список всех использованных
+    const allDocSources = chunks
+      .reduce((acc, c) => {
+        if (!acc.find((d) => d.title === c.title)) {
+          acc.push({ title: c.title, path: c.source });
+        }
+        return acc;
+      }, []);
+
     return {
       ok: true,
       lowConfidence,
       rewrittenQuery,
       chunks,
       answer: parsed.answer ?? "",
-      sources: parsed.sources ?? [],
+      sources,          // источники на которые сослалась модель (title + path)
+      allDocSources,    // все документы из которых взяты чанки
       quotes: parsed.quotes ?? [],
     };
   }

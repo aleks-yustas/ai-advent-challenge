@@ -1163,10 +1163,14 @@ export class CommandRouter {
       console.log("\nЦитаты: отсутствуют" + (result.parseError ? " (ошибка парсинга JSON)" : ""));
     }
 
-    if (result.sources?.length) {
-      console.log("\nИсточники:");
-      for (const s of result.sources) {
-        console.log(`  • ${typeof s === "string" ? s : s.title}`);
+    const docsToShow = result.sources?.length ? result.sources : (result.allDocSources ?? []);
+    if (docsToShow.length) {
+      const label = result.sources?.length ? "Источники" : "Использованные документы";
+      console.log(`\n${label}:`);
+      for (const s of docsToShow) {
+        const link = s.path ? `file://${s.path}` : "";
+        console.log(`  • ${s.title ?? s}`);
+        if (link) console.log(`    ${link}`);
       }
     } else {
       console.log("\nИсточники: не указаны");
