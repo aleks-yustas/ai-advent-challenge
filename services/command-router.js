@@ -1336,7 +1336,9 @@ export class CommandRouter {
       console.log(`\n${"─".repeat(31)} С RAG ${"─".repeat(25)}`);
       try {
         const chunks = await this.ragService.search(q.question, llm);
-        console.log(`Источники: ${chunks.map((c) => c.title).filter((v, i, a) => a.indexOf(v) === i).join(" | ")}`);
+        for (const c of chunks) {
+          console.log(`  [${(c.score * 100).toFixed(1)}%] ${c.chunk_id} | ${c.title}${c.section ? ` › ${c.section}` : ""} (${c.chunk_type})`);
+        }
         const context = this.ragService.buildContext(chunks);
         const r = await llm.request({
           messages: [
