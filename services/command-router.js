@@ -163,6 +163,10 @@ export class CommandRouter {
         handler: (command) => this.handleRagCompare(command),
       },
       {
+        prefix: "/rag vs ",
+        handler: (command) => this.handleRagVs(command),
+      },
+      {
         prefix: "/rag threshold ",
         handler: (command) => this.handleRagThreshold(command),
       },
@@ -1064,6 +1068,68 @@ export class CommandRouter {
     }
 
     console.log(`\n${"─".repeat(62)}\n`);
+    return { handled: true, shouldExit: false };
+  }
+
+  async handleRagVs(command) {
+    const question = command.slice("/rag vs ".length).trim();
+    if (!question) {
+      console.log("Использование: /rag vs <вопрос>");
+      return { handled: true, shouldExit: false };
+    }
+    if (!this.ragService?.isEnabled()) {
+      console.log("RAG недоступен.");
+      return { handled: true, shouldExit: false };
+    }
+    const llm = this._llm;
+    if (!llm) {
+      console.log("LLM не передан в CommandRouter.");
+      return { handled: true, shouldExit: false };
+    }
+
+    const SYS = "Ты помощник по технической документации Infinet Wireless. Отвечай кратко и по делу.";
+    const hr = (label) => { console.log(`\n${"═".repeat(62)}`); console.log(label); console.log("═".repeat(62)); };
+
+    console.log(`\nВопрос: ${question}`);
+
+    // ── БЕЗ RAG ──────────────────────────────────────────────────────────────
+    hr("БЕЗ RAG");
+    try {
+      const r = await llm.request({
+        messages: [{ role: "system", content: SYS }, { role: "user", content: question }],
+        prompt: question,
+        operation: "rag-vs-no-rag",
+      });
+      console.log(r.text);
+    } catch (err) {
+      console.log(`Ошибка: ${err.message}`);
+    }
+
+    // ── С RAG ─────────────────────────────────────────────────────────────────
+    hr("С RAG");
+    try {
+      const chunks = await this.ragService.search(question);
+      console.log(`Источники (${chunks.length}):`);
+      for (const c of chunks) {
+        console.log(`  • ${c.title}${c.section ? ` › ${c.section}` : ""} (${c.chunk_type})`);
+      }
+      console.log("");
+
+      const context = this.ragService.buildContext(chunks);
+      const r = await llm.request({
+        messages: [
+          { role: "system", content: `${SYS}\n\nРелевантные фрагменты документации:\n${context}` },
+          { role: "user", content: question },
+        ],
+        prompt: question,
+        operation: "rag-vs-with-rag",
+      });
+      console.log(r.text);
+    } catch (err) {
+      console.log(`Ошибка: ${err.message}`);
+    }
+
+    console.log("");
     return { handled: true, shouldExit: false };
   }
 
