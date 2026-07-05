@@ -100,6 +100,7 @@ export class CommandRouter {
       ["/rag off", () => this.handleRagOff()],
       ["/rag status", () => this.handleRagStatus()],
       ["/rag eval", () => this.handleRagEval()],
+      ["/rag eval-cite", () => this.handleRagEvalCite()],
       ["/rag rerank on", () => this.handleRagRerankToggle(true)],
       ["/rag rerank off", () => this.handleRagRerankToggle(false)],
       ["/rag rewrite on", () => this.handleRagRewriteToggle(true)],
@@ -165,6 +166,10 @@ export class CommandRouter {
       {
         prefix: "/rag vs ",
         handler: (command) => this.handleRagVs(command),
+      },
+      {
+        prefix: "/rag cite ",
+        handler: (command) => this.handleRagCite(command),
       },
       {
         prefix: "/rag threshold ",
@@ -1130,6 +1135,115 @@ export class CommandRouter {
     }
 
     console.log("");
+    return { handled: true, shouldExit: false };
+  }
+
+  _printCiteResult(result) {
+    if (!result.ok) {
+      console.log(`Ошибка: ${result.error}`);
+      return;
+    }
+
+    if (result.lowConfidence) {
+      console.log("⚠  Низкая релевантность — модель ответит 'не знаю'");
+    }
+
+    if (result.rewrittenQuery) {
+      console.log(`Запрос: ${result.rewrittenQuery}`);
+    }
+
+    console.log(`\nОтвет:\n${result.answer}`);
+
+    if (result.quotes?.length) {
+      console.log("\nЦитаты:");
+      for (const q of result.quotes) {
+        console.log(`  « ${q.slice(0, 200)}${q.length > 200 ? "…" : ""} »`);
+      }
+    } else {
+      console.log("\nЦитаты: отсутствуют" + (result.parseError ? " (ошибка парсинга JSON)" : ""));
+    }
+
+    if (result.sources?.length) {
+      console.log("\nИсточники:");
+      for (const s of result.sources) {
+        console.log(`  • ${s.title}${s.section ? ` › ${s.section}` : ""} [${s.chunk_id}]`);
+      }
+    } else {
+      console.log("\nИсточники: не указаны");
+    }
+  }
+
+  async handleRagCite(command) {
+    const question = command.slice("/rag cite ".length).trim();
+    if (!question) {
+      console.log("Использование: /rag cite <вопрос>");
+      return { handled: true, shouldExit: false };
+    }
+    if (!this.ragService?.isEnabled()) {
+      console.log("RAG недоступен.");
+      return { handled: true, shouldExit: false };
+    }
+    const llm = this._llm;
+    if (!llm) {
+      console.log("LLM не передан в CommandRouter.");
+      return { handled: true, shouldExit: false };
+    }
+
+    console.log(`\nВопрос: ${question}\n`);
+    const result = await this.ragService.searchWithCitations(question, llm);
+    this._printCiteResult(result);
+    console.log("");
+    return { handled: true, shouldExit: false };
+  }
+
+  async handleRagEvalCite() {
+    if (!this.ragService?.isEnabled()) {
+      console.log("RAG недоступен.");
+      return { handled: true, shouldExit: false };
+    }
+    const llm = this._llm;
+    if (!llm) {
+      console.log("LLM не передан в CommandRouter.");
+      return { handled: true, shouldExit: false };
+    }
+
+    const { readFile } = await import("node:fs/promises");
+    const { resolve } = await import("node:path");
+    let evalData;
+    try {
+      evalData = JSON.parse(await readFile(resolve("tasks/rag-eval.json"), "utf-8"));
+    } catch {
+      console.log("Не удалось загрузить tasks/rag-eval.json");
+      return { handled: true, shouldExit: false };
+    }
+
+    console.log(`\n${"═".repeat(62)}`);
+    console.log("  RAG Eval Day 24 — источники и цитаты");
+    console.log(`${"═".repeat(62)}\n`);
+
+    let withAnswer = 0, withSources = 0, withQuotes = 0, lowConf = 0;
+
+    for (const q of evalData.questions) {
+      console.log(`[${q.id}/10] ${q.question}`);
+      const result = await this.ragService.searchWithCitations(q.question, llm, { topK: evalData.topK });
+      this._printCiteResult(result);
+
+      // Статистика
+      if (result.answer && result.answer.length > 10) withAnswer++;
+      if (result.sources?.length) withSources++;
+      if (result.quotes?.length) withQuotes++;
+      if (result.lowConfidence) lowConf++;
+
+      console.log(`\n${"═".repeat(62)}\n`);
+    }
+
+    const n = evalData.questions.length;
+    console.log("Итого:");
+    console.log(`  Ответ присутствует:    ${withAnswer}/${n}`);
+    console.log(`  Источники указаны:     ${withSources}/${n}`);
+    console.log(`  Цитаты есть:           ${withQuotes}/${n}`);
+    console.log(`  Низкая релевантность:  ${lowConf}/${n}`);
+
     return { handled: true, shouldExit: false };
   }
 

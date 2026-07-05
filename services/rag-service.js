@@ -217,6 +217,100 @@ export class RagService {
     return result.reranked;
   }
 
+  // ── Режим с цитатами (Day 24) ────────────────────────────────────────────────
+
+  // Системный промпт для режима цитирования
+  _citationSystemPrompt(chunks, lowConfidence) {
+    if (lowConfidence) {
+      return (
+        "Ты помощник по технической документации Infinet Wireless.\n" +
+        "В предоставленном контексте нет достаточно релевантной информации для ответа.\n" +
+        "Ты ОБЯЗАН ответить в формате JSON:\n" +
+        '{"answer": "Недостаточно информации в базе знаний. Уточните вопрос или обратитесь к разделу <раздел>.", "sources": [], "quotes": []}\n' +
+        "Никакого текста кроме JSON."
+      );
+    }
+
+    const sourceList = chunks
+      .map((c, i) => `[${i + 1}] chunk_id=${c.chunk_id} | ${c.title}${c.section ? " › " + c.section : ""} (${c.chunk_type})`)
+      .join("\n");
+
+    return (
+      "Ты помощник по технической документации Infinet Wireless.\n\n" +
+      "Доступные источники:\n" +
+      sourceList +
+      "\n\nПравила:\n" +
+      "1. Отвечай ТОЛЬКО на основе предоставленного контекста.\n" +
+      "2. Если контекст не содержит ответа — верни answer: 'Информация не найдена'.\n" +
+      "3. Обязательно укажи sources — список chunk_id из которых взята информация.\n" +
+      "4. Обязательно укажи quotes — дословные фрагменты из контекста, подтверждающие ответ (1-3 цитаты).\n" +
+      "5. Верни ТОЛЬКО валидный JSON, без markdown-обёртки:\n" +
+      '{"answer": "...", "sources": [{"chunk_id": "...", "title": "...", "section": "..."}], "quotes": ["..."]}'
+    );
+  }
+
+  async searchWithCitations(query, llm, { topK = this.topK } = {}) {
+    if (!this.enabled || !this.index.length) {
+      return { ok: false, error: "RAG не инициализирован" };
+    }
+
+    // Поиск с полным пайплайном (rerank + rewrite)
+    const { rewrittenQuery, raw, reranked } = await this.searchFull(query, { topK, llm });
+
+    // Определяем уверенность: есть ли хоть один чанк выше порога по cosine
+    const maxCosine = raw[0]?.cosineScore ?? 0;
+    const lowConfidence = maxCosine < this.threshold;
+
+    const chunks = reranked.length ? reranked : raw.slice(0, topK);
+    const context = this.buildContext(chunks);
+    const systemPrompt = this._citationSystemPrompt(chunks, lowConfidence);
+
+    let raw_response = "";
+    try {
+      const result = await llm.request({
+        messages: [
+          { role: "system", content: systemPrompt + (lowConfidence ? "" : `\n\nКонтекст:\n${context}`) },
+          { role: "user", content: query },
+        ],
+        prompt: query,
+        operation: "rag-cite",
+      });
+      raw_response = result.text.trim();
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+
+    // Парсим JSON из ответа
+    let parsed;
+    try {
+      // Модель иногда оборачивает в ```json ... ```
+      const jsonStr = raw_response.replace(/^```json\s*/i, "").replace(/```\s*$/, "").trim();
+      parsed = JSON.parse(jsonStr);
+    } catch {
+      // Если не получилось распарсить — возвращаем raw как answer без источников
+      return {
+        ok: true,
+        lowConfidence,
+        rewrittenQuery,
+        chunks,
+        answer: raw_response,
+        sources: [],
+        quotes: [],
+        parseError: true,
+      };
+    }
+
+    return {
+      ok: true,
+      lowConfidence,
+      rewrittenQuery,
+      chunks,
+      answer: parsed.answer ?? "",
+      sources: parsed.sources ?? [],
+      quotes: parsed.quotes ?? [],
+    };
+  }
+
   buildContext(chunks) {
     if (!chunks.length) return "";
     const parts = chunks.map((c, i) => {
