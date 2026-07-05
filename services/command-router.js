@@ -100,6 +100,7 @@ export class CommandRouter {
       ["/rag off", () => this.handleRagOff()],
       ["/rag status", () => this.handleRagStatus()],
       ["/rag eval", () => this.handleRagEval()],
+      ["/rag eval-vs", () => this.handleRagEvalVs()],
       ["/rag eval-cite", () => this.handleRagEvalCite()],
       ["/rag mode baseline", () => this.handleRagMode("baseline")],
       ["/rag mode rewrite_only", () => this.handleRagMode("rewrite_only")],
@@ -1283,6 +1284,75 @@ export class CommandRouter {
     console.log(`  Источники указаны:     ${withSources}/${n}`);
     console.log(`  Цитаты есть:           ${withQuotes}/${n}`);
     console.log(`  Низкая релевантность:  ${lowConf}/${n}`);
+
+    return { handled: true, shouldExit: false };
+  }
+
+  async handleRagEvalVs() {
+    if (!this.ragService?.isEnabled()) {
+      console.log("RAG недоступен.");
+      return { handled: true, shouldExit: false };
+    }
+    const llm = this._llm;
+    if (!llm) {
+      console.log("LLM не передан в CommandRouter.");
+      return { handled: true, shouldExit: false };
+    }
+
+    const { readFile } = await import("node:fs/promises");
+    const { resolve } = await import("node:path");
+    let evalData;
+    try {
+      evalData = JSON.parse(await readFile(resolve("tasks/rag-eval.json"), "utf-8"));
+    } catch {
+      console.log("Не удалось загрузить tasks/rag-eval.json");
+      return { handled: true, shouldExit: false };
+    }
+
+    const SYS = "Ты помощник по технической документации Infinet Wireless. Отвечай кратко и по делу.";
+
+    console.log(`\n${"═".repeat(62)}`);
+    console.log("  RAG Eval — сравнение без RAG / с RAG (10 вопросов)");
+    console.log(`${"═".repeat(62)}\n`);
+
+    for (const q of evalData.questions) {
+      console.log(`${"═".repeat(62)}`);
+      console.log(`[${q.id}/10] ${q.question}`);
+
+      // БЕЗ RAG
+      console.log(`\n${"─".repeat(30)} БЕЗ RAG ${"─".repeat(23)}`);
+      try {
+        const r = await llm.request({
+          messages: [{ role: "system", content: SYS }, { role: "user", content: q.question }],
+          prompt: q.question,
+          operation: "rag-eval-vs-no-rag",
+        });
+        console.log(r.text);
+      } catch (err) {
+        console.log(`Ошибка: ${err.message}`);
+      }
+
+      // С RAG
+      console.log(`\n${"─".repeat(31)} С RAG ${"─".repeat(25)}`);
+      try {
+        const chunks = await this.ragService.search(q.question, llm);
+        console.log(`Источники: ${chunks.map((c) => c.title).filter((v, i, a) => a.indexOf(v) === i).join(" | ")}`);
+        const context = this.ragService.buildContext(chunks);
+        const r = await llm.request({
+          messages: [
+            { role: "system", content: `${SYS}\n\nРелевантные фрагменты документации:\n${context}` },
+            { role: "user", content: q.question },
+          ],
+          prompt: q.question,
+          operation: "rag-eval-vs-with-rag",
+        });
+        console.log(r.text);
+      } catch (err) {
+        console.log(`Ошибка: ${err.message}`);
+      }
+
+      console.log("");
+    }
 
     return { handled: true, shouldExit: false };
   }
