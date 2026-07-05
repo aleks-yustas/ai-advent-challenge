@@ -52,6 +52,7 @@ export class RagService {
     // Параметры фильтрации и реранкинга
     this.threshold = parseFloat(process.env.RAG_THRESHOLD || "0.75");
     this.rerankEnabled = true;
+    this.rerankMode = "heuristic"; // "heuristic" | "model"
     this.queryRewriteEnabled = true;
 
     // Веса для итоговой оценки реранкера
@@ -176,6 +177,44 @@ export class RagService {
     return reranked;
   }
 
+  // ── Модельный реранкинг (LLM-as-reranker) ───────────────────────────────────
+  // Для каждого чанка просим LLM оценить релевантность запросу (0–10).
+  // Медленнее эвристики (N LLM-вызовов), но понимает смысл, а не только ключевые слова.
+
+  async rerankWithModel(chunks, query, llm) {
+    const SCORE_PROMPT =
+      "Оцени релевантность фрагмента документации к вопросу.\n" +
+      "Ответь ТОЛЬКО одним целым числом от 0 до 10.\n" +
+      "0 — совсем не по теме, 10 — точный ответ на вопрос.\n" +
+      "Никакого текста кроме числа.";
+
+    const scored = await Promise.all(
+      chunks.map(async (chunk) => {
+        const excerpt = chunk.text.slice(0, 600);
+        try {
+          const result = await llm.request({
+            messages: [
+              { role: "system", content: SCORE_PROMPT },
+              { role: "user", content: `Вопрос: ${query}\n\nФрагмент:\n${excerpt}` },
+            ],
+            prompt: query,
+            operation: "rag-rerank-model",
+          });
+          const modelScore = parseInt(result.text.trim(), 10);
+          const normalizedModel = isNaN(modelScore) ? 0 : modelScore / 10;
+          // Итог: 50% модельная оценка + 50% cosine (для стабильности)
+          const finalScore = 0.5 * normalizedModel + 0.5 * chunk.cosineScore;
+          return { ...chunk, modelScore: normalizedModel, score: finalScore };
+        } catch {
+          return { ...chunk, modelScore: null, score: chunk.cosineScore };
+        }
+      })
+    );
+
+    scored.sort((a, b) => b.score - a.score);
+    return scored;
+  }
+
   // ── Полный пайплайн: raw → filter → rerank ──────────────────────────────────
 
   async searchFull(query, { topK = this.topK, llm = null } = {}) {
@@ -196,11 +235,17 @@ export class RagService {
     // 3. Фильтрация по порогу
     const filtered = this.filterByThreshold(raw, this.threshold);
 
-    // 4. Реранкинг (используем оригинальный запрос для keyword overlap — он ближе к намерению)
+    // 4. Реранкинг
     const rerankSource = filtered.length ? filtered : raw;
-    const reranked = this.rerankEnabled
-      ? this.rerank(rerankSource, query).slice(0, topK)
-      : rerankSource.slice(0, topK);
+    let reranked;
+    if (!this.rerankEnabled) {
+      reranked = rerankSource.slice(0, topK);
+    } else if (this.rerankMode === "model" && llm) {
+      reranked = (await this.rerankWithModel(rerankSource, query, llm)).slice(0, topK);
+    } else {
+      // heuristic — использует оригинальный запрос для keyword overlap
+      reranked = this.rerank(rerankSource, query).slice(0, topK);
+    }
 
     return {
       rewrittenQuery,

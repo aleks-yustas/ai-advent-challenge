@@ -103,6 +103,8 @@ export class CommandRouter {
       ["/rag eval-cite", () => this.handleRagEvalCite()],
       ["/rag rerank on", () => this.handleRagRerankToggle(true)],
       ["/rag rerank off", () => this.handleRagRerankToggle(false)],
+      ["/rag rerank heuristic", () => this.handleRagRerankMode("heuristic")],
+      ["/rag rerank model", () => this.handleRagRerankMode("model")],
       ["/rag rewrite on", () => this.handleRagRewriteToggle(true)],
       ["/rag rewrite off", () => this.handleRagRewriteToggle(false)],
     ]);
@@ -935,7 +937,7 @@ export class CommandRouter {
       console.log([
         `RAG: ${state} | Доступен: ${r.isEnabled() ? "да" : "нет"}`,
         `Стратегия: ${r.strategy} | Чанков: ${r.index.length} | topK: ${r.topK}`,
-        `Порог: ${r.threshold} | Реранкинг: ${r.rerankEnabled ? "вкл" : "выкл"} | Query rewrite: ${r.queryRewriteEnabled ? "вкл" : "выкл"}`,
+        `Порог: ${r.threshold} | Реранкинг: ${r.rerankEnabled ? `вкл (${r.rerankMode})` : "выкл"} | Query rewrite: ${r.queryRewriteEnabled ? "вкл" : "выкл"}`,
         `Веса: cosine=${r.weightCosine} kw=${r.weightKeyword} type=${r.weightType}`,
       ].join("\n"));
     }
@@ -963,6 +965,19 @@ export class CommandRouter {
     return { handled: true, shouldExit: false };
   }
 
+  async handleRagRerankMode(mode) {
+    if (!this.ragService) return { handled: true, shouldExit: false };
+    this.ragService.rerankMode = mode;
+    this.ragService.rerankEnabled = true;
+    if (mode === "model") {
+      console.log("Режим реранкинга: model (LLM-as-reranker).");
+      console.log("Внимание: N параллельных LLM-вызовов на каждый поиск — медленнее эвристики.");
+    } else {
+      console.log("Режим реранкинга: heuristic (cosine + keyword + type boost).");
+    }
+    return { handled: true, shouldExit: false };
+  }
+
   async handleRagRewriteToggle(enabled) {
     if (this.ragService) {
       this.ragService.queryRewriteEnabled = enabled;
@@ -975,7 +990,8 @@ export class CommandRouter {
     for (const c of chunks) {
       const kw = c.keywordScore !== undefined ? ` kw:${(c.keywordScore * 100).toFixed(0)}%` : "";
       const cos = c.cosineScore !== undefined ? ` cos:${(c.cosineScore * 100).toFixed(1)}%` : "";
-      console.log(`  • [итог:${(c.score * 100).toFixed(1)}%${cos}${kw}] ${c.title}${c.section ? ` › ${c.section}` : ""} (${c.chunk_type})`);
+      const model = c.modelScore !== undefined ? ` llm:${(c.modelScore * 10).toFixed(0)}/10` : "";
+      console.log(`  • [итог:${(c.score * 100).toFixed(1)}%${cos}${kw}${model}] ${c.title}${c.section ? ` › ${c.section}` : ""} (${c.chunk_type})`);
     }
   }
 
