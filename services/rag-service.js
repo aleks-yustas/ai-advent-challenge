@@ -231,8 +231,14 @@ export class RagService {
       );
     }
 
-    const sourceList = chunks
-      .map((c, i) => `[${i + 1}] chunk_id=${c.chunk_id} | ${c.title}${c.section ? " › " + c.section : ""} (${c.chunk_type})`)
+    // Дедuplicate по документу (title), сохраняем порядок
+    const seen = new Set();
+    const docs = [];
+    for (const c of chunks) {
+      if (!seen.has(c.title)) { seen.add(c.title); docs.push(c); }
+    }
+    const sourceList = docs
+      .map((c, i) => `[${i + 1}] "${c.title}"`)
       .join("\n");
 
     return (
@@ -242,10 +248,10 @@ export class RagService {
       "\n\nПравила:\n" +
       "1. Отвечай ТОЛЬКО на основе предоставленного контекста.\n" +
       "2. Если контекст не содержит ответа — верни answer: 'Информация не найдена'.\n" +
-      "3. Обязательно укажи sources — список chunk_id из которых взята информация.\n" +
+      "3. Обязательно укажи sources — названия документов (только поле title) из которых взята информация.\n" +
       "4. Обязательно укажи quotes — дословные фрагменты из контекста, подтверждающие ответ (1-3 цитаты).\n" +
       "5. Верни ТОЛЬКО валидный JSON, без markdown-обёртки:\n" +
-      '{"answer": "...", "sources": [{"chunk_id": "...", "title": "...", "section": "..."}], "quotes": ["..."]}'
+      '{"answer": "...", "sources": ["название документа 1", "название документа 2"], "quotes": ["..."]}'
     );
   }
 

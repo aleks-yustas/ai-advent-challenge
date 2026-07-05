@@ -1166,7 +1166,7 @@ export class CommandRouter {
     if (result.sources?.length) {
       console.log("\nИсточники:");
       for (const s of result.sources) {
-        console.log(`  • ${s.title}${s.section ? ` › ${s.section}` : ""} [${s.chunk_id}]`);
+        console.log(`  • ${typeof s === "string" ? s : s.title}`);
       }
     } else {
       console.log("\nИсточники: не указаны");
