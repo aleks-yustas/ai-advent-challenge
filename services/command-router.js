@@ -101,10 +101,16 @@ export class CommandRouter {
       ["/rag status", () => this.handleRagStatus()],
       ["/rag eval", () => this.handleRagEval()],
       ["/rag eval-cite", () => this.handleRagEvalCite()],
+      ["/rag mode baseline", () => this.handleRagMode("baseline")],
+      ["/rag mode rewrite_only", () => this.handleRagMode("rewrite_only")],
+      ["/rag mode filter", () => this.handleRagMode("filter")],
+      ["/rag mode rerank", () => this.handleRagMode("rerank")],
+      ["/rag mode full", () => this.handleRagMode("full")],
       ["/rag rerank on", () => this.handleRagRerankToggle(true)],
       ["/rag rerank off", () => this.handleRagRerankToggle(false)],
       ["/rag rerank heuristic", () => this.handleRagRerankMode("heuristic")],
       ["/rag rerank model", () => this.handleRagRerankMode("model")],
+      ["/rag rerank bge", () => this.handleRagRerankMode("bge")],
       ["/rag rewrite on", () => this.handleRagRewriteToggle(true)],
       ["/rag rewrite off", () => this.handleRagRewriteToggle(false)],
     ]);
@@ -936,9 +942,9 @@ export class CommandRouter {
       const state = r.active ? "включён" : "отключён";
       console.log([
         `RAG: ${state} | Доступен: ${r.isEnabled() ? "да" : "нет"}`,
-        `Стратегия: ${r.strategy} | Чанков: ${r.index.length} | topK: ${r.topK}`,
-        `Порог: ${r.threshold} | Реранкинг: ${r.rerankEnabled ? `вкл (${r.rerankMode})` : "выкл"} | Query rewrite: ${r.queryRewriteEnabled ? "вкл" : "выкл"}`,
-        `Веса: cosine=${r.weightCosine} kw=${r.weightKeyword} type=${r.weightType}`,
+        `Стратегия: ${r.strategy} | Чанков: ${r.index.length}`,
+        `Режим: ${r.pipelineMode} | BGE: ${r.bgeAvailable ? "доступен" : "недоступен"}`,
+        `retrieveN: ${r.retrieveN} | finalK: ${r.finalK} | threshold: ${r.threshold}`,
       ].join("\n"));
     }
     return { handled: true, shouldExit: false };
@@ -962,6 +968,20 @@ export class CommandRouter {
       this.ragService.rerankEnabled = enabled;
       console.log(`Реранкинг ${enabled ? "включён" : "отключён"}.`);
     }
+    return { handled: true, shouldExit: false };
+  }
+
+  async handleRagMode(mode) {
+    if (!this.ragService) return { handled: true, shouldExit: false };
+    this.ragService.pipelineMode = mode;
+    const desc = {
+      baseline:     "только retrieve (cosine)",
+      rewrite_only: "retrieve + query rewrite",
+      filter:       "retrieve + rewrite + similarity-фильтр",
+      rerank:       "retrieve + rewrite + BGE reranker",
+      full:         "retrieve + rewrite + фильтр + BGE reranker",
+    };
+    console.log(`Режим пайплайна: ${mode} — ${desc[mode]}`);
     return { handled: true, shouldExit: false };
   }
 

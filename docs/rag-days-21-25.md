@@ -126,7 +126,68 @@ elements: 1345 чанков
 
 ---
 
-## День 23 — Реранкинг и фильтрация
+## День 23 — Реранкинг и фильтрация (BGE cross-encoder)
+
+> Reranker: `BAAI/bge-reranker-v2-m3` — мультиязычная cross-encoder модель (~2.3 ГБ).
+> Поддерживает русский нативно. Запускается как отдельный Python-сервис рядом с агентом.
+
+### Запуск BGE-сервиса
+
+```bash
+cd rag-indexer
+python3 reranker_service.py          # загружает модель и слушает :5001
+# или с кастомным портом:
+RERANKER_PORT=5001 python3 reranker_service.py
+```
+
+Агент проверяет доступность сервиса при старте (`GET /health`). Если сервис недоступен — автоматически переключается на heuristic reranker.
+
+### Двухэтапная схема retrieve → rerank
+
+```
+retrieve_top_N  →  [filter]  →  rerank  →  final_top_K → LLM
+     20                            BGE            5
+```
+
+| Параметр | Значение по умолчанию | Переменная окружения |
+|---|---|---|
+| `retrieveN` | 20 | `RAG_RETRIEVE_TOP_N` |
+| `finalK` | 5 | `RAG_FINAL_TOP_K` |
+| `threshold` | 0.40 | `RAG_SIM_THRESHOLD` |
+
+### Пять режимов пайплайна
+
+| Режим | Retrieve | Query rewrite | Similarity-фильтр | BGE reranker |
+|---|---|---|---|---|
+| `baseline` | ✓ | — | — | — |
+| `rewrite_only` | ✓ | ✓ | — | — |
+| `filter` | ✓ | ✓ | ✓ | — |
+| `rerank` | ✓ | ✓ | — | ✓ |
+| `full` | ✓ | ✓ | ✓ | ✓ |
+
+### BGE cross-encoder vs heuristic
+
+**BGE (`BAAI/bge-reranker-v2-m3`):** получает пары `(query, chunk)`, вычисляет score через cross-attention (понимает смысл). Нормализуется сигмоидой в `[0, 1]`. Один батч-вызов на все кандидаты.
+
+**Heuristic (запасной):** `0.65 × cosine + 0.25 × keyword_overlap + 0.10 × type_boost`. Работает без Python-сервиса, мгновенно.
+
+### Скрипт сравнения режимов
+
+```bash
+cd ai-advent-challenge
+node tasks/rag-eval-modes.js all           # все 5 режимов
+node tasks/rag-eval-modes.js baseline      # один режим
+node tasks/rag-eval-modes.js full          # только full
+```
+
+Метрики на каждый режим:
+- **Hit@K** — доля вопросов где нужный документ попал в top-K
+- **Средняя позиция** — средний ранг релевантного чанка
+- **Латентность** — мс на вопрос, с разбивкой: rewrite / retrieve / BGE
+
+Вывод — сводная таблица и ADR-заключение: какой режим выигрывает на реальных данных.
+
+## День 23 — старый раздел (эвристика)
 
 ### Проблема чистого cosine-поиска
 
