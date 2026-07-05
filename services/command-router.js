@@ -100,6 +100,10 @@ export class CommandRouter {
       ["/rag off", () => this.handleRagOff()],
       ["/rag status", () => this.handleRagStatus()],
       ["/rag eval", () => this.handleRagEval()],
+      ["/rag rerank on", () => this.handleRagRerankToggle(true)],
+      ["/rag rerank off", () => this.handleRagRerankToggle(false)],
+      ["/rag rewrite on", () => this.handleRagRewriteToggle(true)],
+      ["/rag rewrite off", () => this.handleRagRewriteToggle(false)],
     ]);
     this.prefixHandlers = [
       {
@@ -157,6 +161,10 @@ export class CommandRouter {
       {
         prefix: "/rag compare ",
         handler: (command) => this.handleRagCompare(command),
+      },
+      {
+        prefix: "/rag threshold ",
+        handler: (command) => this.handleRagThreshold(command),
       },
       {
         prefix: "/weather now ",
@@ -899,7 +907,7 @@ export class CommandRouter {
       return { handled: true, shouldExit: false };
     }
     this.ragService.active = true;
-    console.log(`RAG включён. Стратегия: ${this.ragService.strategy}, чанков в индексе: ${this.ragService.index.length}`);
+    console.log(`RAG включён. Стратегия: ${this.ragService.strategy}, чанков: ${this.ragService.index.length}, порог: ${this.ragService.threshold}, реранкинг: ${this.ragService.rerankEnabled ? "вкл" : "выкл"}`);
     return { handled: true, shouldExit: false };
   }
 
@@ -913,12 +921,53 @@ export class CommandRouter {
     if (!this.ragService) {
       console.log("RAG не инициализирован.");
     } else {
-      const state = this.ragService.active ? "включён" : "отключён";
-      const count = this.ragService.index.length;
-      const enabled = this.ragService.isEnabled();
-      console.log(`RAG ${state} | Доступен: ${enabled ? "да" : "нет"} | Стратегия: ${this.ragService.strategy} | Чанков: ${count} | topK: ${this.ragService.topK}`);
+      const r = this.ragService;
+      const state = r.active ? "включён" : "отключён";
+      console.log([
+        `RAG: ${state} | Доступен: ${r.isEnabled() ? "да" : "нет"}`,
+        `Стратегия: ${r.strategy} | Чанков: ${r.index.length} | topK: ${r.topK}`,
+        `Порог: ${r.threshold} | Реранкинг: ${r.rerankEnabled ? "вкл" : "выкл"} | Query rewrite: ${r.queryRewriteEnabled ? "вкл" : "выкл"}`,
+        `Веса: cosine=${r.weightCosine} kw=${r.weightKeyword} type=${r.weightType}`,
+      ].join("\n"));
     }
     return { handled: true, shouldExit: false };
+  }
+
+  async handleRagThreshold(command) {
+    const val = parseFloat(command.slice("/rag threshold ".length).trim());
+    if (isNaN(val) || val < 0 || val > 1) {
+      console.log("Использование: /rag threshold <0..1>  (например: 0.75)");
+      return { handled: true, shouldExit: false };
+    }
+    if (this.ragService) {
+      this.ragService.threshold = val;
+      console.log(`Порог отсечения установлен: ${val}`);
+    }
+    return { handled: true, shouldExit: false };
+  }
+
+  async handleRagRerankToggle(enabled) {
+    if (this.ragService) {
+      this.ragService.rerankEnabled = enabled;
+      console.log(`Реранкинг ${enabled ? "включён" : "отключён"}.`);
+    }
+    return { handled: true, shouldExit: false };
+  }
+
+  async handleRagRewriteToggle(enabled) {
+    if (this.ragService) {
+      this.ragService.queryRewriteEnabled = enabled;
+      console.log(`Query rewriting ${enabled ? "включён" : "отключён"}.`);
+    }
+    return { handled: true, shouldExit: false };
+  }
+
+  _printChunks(chunks) {
+    for (const c of chunks) {
+      const kw = c.keywordScore !== undefined ? ` kw:${(c.keywordScore * 100).toFixed(0)}%` : "";
+      const cos = c.cosineScore !== undefined ? ` cos:${(c.cosineScore * 100).toFixed(1)}%` : "";
+      console.log(`  • [итог:${(c.score * 100).toFixed(1)}%${cos}${kw}] ${c.title}${c.section ? ` › ${c.section}` : ""} (${c.chunk_type})`);
+    }
   }
 
   async handleRagCompare(command) {
@@ -934,18 +983,21 @@ export class CommandRouter {
 
     const llm = this._llm;
     if (!llm) {
-      console.log("LLM не передан в CommandRouter. Добавьте llm в конструктор.");
+      console.log("LLM не передан в CommandRouter.");
       return { handled: true, shouldExit: false };
     }
 
+    const hr = (label) => {
+      console.log(`\n${"─".repeat(62)}`);
+      if (label) console.log(label);
+    };
+
     console.log(`\nВопрос: ${question}\n`);
 
-    // Ответ без RAG
-    console.log("─".repeat(60));
-    console.log("БЕЗ RAG");
-    console.log("─".repeat(60));
+    // ── 1. БЕЗ RAG ───────────────────────────────────────────────────────────
+    hr("1. БЕЗ RAG");
     try {
-      const resultNoRag = await llm.request({
+      const r = await llm.request({
         messages: [
           { role: "system", content: "Ты помощник по технической документации Infinet Wireless. Отвечай кратко и по делу." },
           { role: "user", content: question },
@@ -953,43 +1005,65 @@ export class CommandRouter {
         prompt: question,
         operation: "rag-compare-no-rag",
       });
-      console.log(resultNoRag.text);
+      console.log(r.text);
     } catch (err) {
       console.log(`Ошибка: ${err.message}`);
     }
 
-    // Ответ с RAG
-    console.log("\n" + "─".repeat(60));
-    console.log("С RAG");
-    console.log("─".repeat(60));
+    // ── Получаем все варианты поиска одним вызовом ────────────────────────────
+    let searchResult;
     try {
-      const chunks = await this.ragService.search(question);
-      const context = this.ragService.buildContext(chunks);
+      searchResult = await this.ragService.searchFull(question, { llm });
+    } catch (err) {
+      console.log(`Ошибка поиска: ${err.message}`);
+      return { handled: true, shouldExit: false };
+    }
 
-      console.log(`Найдено чанков: ${chunks.length}`);
-      for (const c of chunks) {
-        console.log(`  • [${(c.score * 100).toFixed(1)}%] ${c.title}${c.section ? ` › ${c.section}` : ""} (${c.chunk_type})`);
-      }
-      console.log("");
+    const { rewrittenQuery, raw, filtered, reranked } = searchResult;
 
-      const systemWithRag = `Ты помощник по технической документации Infinet Wireless. Отвечай на основе предоставленного контекста.
+    if (rewrittenQuery !== question) {
+      hr();
+      console.log(`Переписанный запрос: ${rewrittenQuery}`);
+    }
 
-Релевантные фрагменты документации:
-${context}`;
-
-      const resultRag = await llm.request({
+    // ── 2. RAG БЕЗ ФИЛЬТРА (raw cosine) ──────────────────────────────────────
+    hr("2. RAG — только cosine (без фильтра и реранкинга)");
+    console.log(`Чанков: ${raw.length}`);
+    this._printChunks(raw);
+    try {
+      const r = await llm.request({
         messages: [
-          { role: "system", content: systemWithRag },
+          { role: "system", content: `Ты помощник по технической документации Infinet Wireless. Отвечай на основе контекста.\n\nКонтекст:\n${this.ragService.buildContext(raw)}` },
           { role: "user", content: question },
         ],
         prompt: question,
-        operation: "rag-compare-with-rag",
+        operation: "rag-compare-raw",
       });
-      console.log(resultRag.text);
+      console.log(`\n${r.text}`);
     } catch (err) {
       console.log(`Ошибка: ${err.message}`);
     }
-    console.log("");
+
+    // ── 3. RAG С ФИЛЬТРОМ + РЕРАНКИНГОМ ──────────────────────────────────────
+    hr(`3. RAG — порог ${this.ragService.threshold} + реранкинг + query rewrite`);
+    console.log(`После фильтра: ${filtered.length} / ${raw.length * 2 > 15 ? raw.length * 2 : 15} чанков`);
+    console.log(`После реранкинга (topK=${this.ragService.topK}): ${reranked.length}`);
+    this._printChunks(reranked);
+    try {
+      const r = await llm.request({
+        messages: [
+          { role: "system", content: `Ты помощник по технической документации Infinet Wireless. Отвечай на основе контекста.\n\nКонтекст:\n${this.ragService.buildContext(reranked)}` },
+          { role: "user", content: question },
+        ],
+        prompt: question,
+        operation: "rag-compare-reranked",
+      });
+      console.log(`\n${r.text}`);
+    } catch (err) {
+      console.log(`Ошибка: ${err.message}`);
+    }
+
+    console.log(`\n${"─".repeat(62)}\n`);
     return { handled: true, shouldExit: false };
   }
 
@@ -1025,25 +1099,31 @@ ${context}`;
       console.log("─".repeat(62));
 
       try {
-        const chunks = await this.ragService.search(q.question, evalData.topK);
-        const context = this.ragService.buildContext(chunks);
+        const { rewrittenQuery, raw, filtered, reranked } =
+          await this.ragService.searchFull(q.question, { topK: evalData.topK, llm });
 
-        // Источники
-        for (const c of chunks) {
-          console.log(`  [${(c.score * 100).toFixed(1)}%] ${c.title}${c.section ? ` › ${c.section}` : ""} (${c.chunk_type})`);
+        if (rewrittenQuery !== q.question) {
+          console.log(`Запрос переписан: ${rewrittenQuery}`);
+        }
+        console.log(`Поиск: ${raw.length} raw → ${filtered.length} после порога → ${reranked.length} после реранкинга`);
+
+        for (const c of reranked) {
+          const kw = c.keywordScore !== undefined ? ` kw:${(c.keywordScore * 100).toFixed(0)}%` : "";
+          const cos = c.cosineScore !== undefined ? ` cos:${(c.cosineScore * 100).toFixed(1)}%` : "";
+          console.log(`  [${(c.score * 100).toFixed(1)}%${cos}${kw}] ${c.title}${c.section ? ` › ${c.section}` : ""} (${c.chunk_type})`);
         }
 
-        const systemWithRag = `Ты помощник по технической документации Infinet Wireless. Отвечай кратко на основе контекста.\n\nКонтекст:\n${context}`;
+        const context = this.ragService.buildContext(reranked);
         const resultRag = await llm.request({
           messages: [
-            { role: "system", content: systemWithRag },
+            { role: "system", content: `Ты помощник по технической документации Infinet Wireless. Отвечай кратко на основе контекста.\n\nКонтекст:\n${context}` },
             { role: "user", content: q.question },
           ],
           prompt: q.question,
           operation: "rag-eval",
         });
 
-        console.log(`\nОтвет с RAG:\n${resultRag.text}`);
+        console.log(`\nОтвет:\n${resultRag.text}`);
       } catch (err) {
         console.log(`Ошибка: ${err.message}`);
       }

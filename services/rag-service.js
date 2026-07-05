@@ -4,8 +4,10 @@ import { resolve } from "node:path";
 const OLLAMA_URL = process.env.OLLAMA_URL || "http://127.0.0.1:11434";
 const EMBED_MODEL = process.env.RAG_EMBED_MODEL || "nomic-embed-text";
 const DB_PATH = process.env.RAG_DB_PATH || "/Users/ustinov/projects/rag-indexer/data/index.db";
-const TOP_K = parseInt(process.env.RAG_TOP_K || "5");
+const TOP_K = parseInt(process.env.RAG_TOP_K || "10");
 const STRATEGY = process.env.RAG_STRATEGY || "elements";
+
+// Увеличиваем topK до 10 чтобы фильтр/реранкер имели из чего выбирать
 
 function dot(a, b) {
   let s = 0;
@@ -18,24 +20,51 @@ function cosineSimilarity(a, b) {
   return dot(a, b);
 }
 
+// Токены запроса: слова длиной ≥ 3, нижний регистр
+function queryTokens(text) {
+  return text
+    .toLowerCase()
+    .split(/\W+/)
+    .filter((w) => w.length >= 3);
+}
+
+// Доля токенов запроса, встречающихся в тексте чанка
+function keywordOverlap(queryTerms, chunkText) {
+  if (!queryTerms.length) return 0;
+  const lower = chunkText.toLowerCase();
+  const hits = queryTerms.filter((t) => lower.includes(t)).length;
+  return hits / queryTerms.length;
+}
+
+// Бонус за тип чанка: технические запросы лучше матчатся с code/warning/note
+const TYPE_BOOST = { code: 0.04, warning: 0.03, note: 0.02, figure: -0.02, text: 0 };
+
 export class RagService {
   constructor({ dbPath = DB_PATH, topK = TOP_K, strategy = STRATEGY } = {}) {
     this.dbPath = resolve(dbPath);
     this.topK = topK;
     this.strategy = strategy;
     this.db = null;
-    this.index = []; // [{chunk_id, title, section, chunk_type, source, text, embedding}]
+    this.index = [];
     this.enabled = false;
+    this.active = false;
+
+    // Параметры фильтрации и реранкинга
+    this.threshold = parseFloat(process.env.RAG_THRESHOLD || "0.75");
+    this.rerankEnabled = true;
+    this.queryRewriteEnabled = true;
+
+    // Веса для итоговой оценки реранкера
+    this.weightCosine = 0.65;
+    this.weightKeyword = 0.25;
+    this.weightType = 0.10;
   }
 
   async initialize() {
     try {
       this.db = new Database(this.dbPath, { readonly: true });
-
-      // Проверка доступности Ollama
       await this._checkOllama();
 
-      // Загружаем все чанки с эмбеддингами в память
       const rows = this.db.prepare(
         "SELECT chunk_id, title, section, chunk_type, source, text, embedding FROM chunks WHERE strategy = ? AND embedding IS NOT NULL"
       ).all(this.strategy);
@@ -72,14 +101,41 @@ export class RagService {
     return data.embeddings?.[0];
   }
 
-  async search(query, topK = this.topK) {
-    if (!this.enabled || !this.index.length) return [];
+  // ── Переписывание запроса ────────────────────────────────────────────────────
 
+  async rewriteQuery(query, llm) {
+    if (!llm) return query;
+    try {
+      const result = await llm.request({
+        messages: [
+          {
+            role: "system",
+            content:
+              "Ты помогаешь улучшить поисковый запрос по технической документации. " +
+              "Перефразируй вопрос в 1-2 конкретных поисковых фразы, " +
+              "добавив технические термины и синонимы. " +
+              "Верни только переписанный запрос, без пояснений.",
+          },
+          { role: "user", content: query },
+        ],
+        prompt: query,
+        operation: "rag-query-rewrite",
+      });
+      return result.text.trim() || query;
+    } catch {
+      return query;
+    }
+  }
+
+  // ── Базовый поиск по косинусному сходству ───────────────────────────────────
+
+  async _rawSearch(query, topK) {
     const qVec = await this._embed(query);
     if (!qVec) return [];
 
     const scored = this.index.map((chunk) => ({
       ...chunk,
+      cosineScore: cosineSimilarity(qVec, chunk.embedding),
       score: cosineSimilarity(qVec, chunk.embedding),
     }));
 
@@ -87,9 +143,86 @@ export class RagService {
     return scored.slice(0, topK).map(({ embedding, ...rest }) => rest);
   }
 
+  // ── Порог отсечения ──────────────────────────────────────────────────────────
+
+  filterByThreshold(chunks, threshold = this.threshold) {
+    return chunks.filter((c) => c.score >= threshold);
+  }
+
+  // ── Реранкинг: эвристика ────────────────────────────────────────────────────
+  // Итоговая оценка = 65% cosine + 25% keyword overlap + 10% тип чанка
+
+  rerank(chunks, query) {
+    const terms = queryTokens(query);
+    const maxType = Math.max(...Object.values(TYPE_BOOST).map(Math.abs)) || 1;
+
+    const reranked = chunks.map((c) => {
+      const kw = keywordOverlap(terms, c.text + " " + (c.section || "") + " " + (c.title || ""));
+      const typeBoost = (TYPE_BOOST[c.chunk_type] ?? 0) / maxType; // нормируем к [-1..1]
+      const finalScore =
+        this.weightCosine * c.cosineScore +
+        this.weightKeyword * kw +
+        this.weightType * typeBoost;
+
+      return {
+        ...c,
+        keywordScore: kw,
+        typeBoost: TYPE_BOOST[c.chunk_type] ?? 0,
+        score: finalScore,
+      };
+    });
+
+    reranked.sort((a, b) => b.score - a.score);
+    return reranked;
+  }
+
+  // ── Полный пайплайн: raw → filter → rerank ──────────────────────────────────
+
+  async searchFull(query, { topK = this.topK, llm = null } = {}) {
+    if (!this.enabled || !this.index.length) {
+      return { rewrittenQuery: query, raw: [], filtered: [], reranked: [] };
+    }
+
+    // 1. Query rewriting
+    const rewrittenQuery =
+      this.queryRewriteEnabled && llm
+        ? await this.rewriteQuery(query, llm)
+        : query;
+
+    // 2. Поиск по переписанному запросу (берём больше для последующей фильтрации)
+    const fetchK = Math.max(topK * 2, 15);
+    const raw = await this._rawSearch(rewrittenQuery, fetchK);
+
+    // 3. Фильтрация по порогу
+    const filtered = this.filterByThreshold(raw, this.threshold);
+
+    // 4. Реранкинг (используем оригинальный запрос для keyword overlap — он ближе к намерению)
+    const rerankSource = filtered.length ? filtered : raw;
+    const reranked = this.rerankEnabled
+      ? this.rerank(rerankSource, query).slice(0, topK)
+      : rerankSource.slice(0, topK);
+
+    return {
+      rewrittenQuery,
+      raw: raw.slice(0, topK),
+      filtered: filtered.slice(0, topK),
+      reranked,
+    };
+  }
+
+  // ── Упрощённый поиск для обычного чата (только реранкинг, без LLM rewrite) ──
+
+  async search(query, topK = this.topK) {
+    const result = await this.searchFull(query, { topK });
+    return result.reranked;
+  }
+
   buildContext(chunks) {
     if (!chunks.length) return "";
     const parts = chunks.map((c, i) => {
+      const scores = [`cosine: ${(c.cosineScore ?? c.score * 100 / 100).toFixed ? (c.cosineScore * 100).toFixed(1) : "—"}%`];
+      if (c.keywordScore !== undefined) scores.push(`kw: ${(c.keywordScore * 100).toFixed(0)}%`);
+
       const header = [
         `[${i + 1}] ${c.title}`,
         c.section ? `Раздел: ${c.section}` : null,
