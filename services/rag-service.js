@@ -10,7 +10,7 @@ const STRATEGY        = process.env.RAG_STRATEGY    || "elements";
 // Параметры двухэтапной схемы retrieve → rerank → top-K
 const RETRIEVE_TOP_N  = parseInt(process.env.RAG_RETRIEVE_TOP_N  || "20");  // широкий охват
 const FINAL_TOP_K     = parseInt(process.env.RAG_FINAL_TOP_K     || "5");   // в LLM
-const SIM_THRESHOLD   = parseFloat(process.env.RAG_SIM_THRESHOLD || "0.40"); // для nomic-embed-text
+const SIM_THRESHOLD   = parseFloat(process.env.RAG_SIM_THRESHOLD || "0.65"); // для nomic-embed-text
 
 // Режимы пайплайна
 // baseline      — только retrieve
@@ -117,8 +117,9 @@ export class RagService {
           {
             role: "system",
             content:
-              "Перепиши запрос для поиска по технической документации сетевого оборудования Infinet Wireless. " +
-              "Добавь технические термины, раскрой аббревиатуры, используй английские синонимы где уместно. " +
+              "Перепиши запрос для поиска по технической документации Infinet Wireless. " +
+              "Сохрани смысл запроса, уточни ключевые термины. Добавляй синонимы только если они точно относятся к теме. " +
+              "Не раздувай запрос лишними стандартами и аббревиатурами — это ухудшает поиск. " +
               "Верни только переписанный запрос, без пояснений.",
           },
           { role: "user", content: query },
@@ -152,15 +153,15 @@ export class RagService {
 
   filterByThreshold(chunks) {
     const filtered = chunks.filter((c) => c.cosineScore >= this.threshold);
-    return filtered.length ? filtered : chunks; // если всё отсеклось — берём raw
+    return filtered.length ? filtered : chunks; // fallback на raw если всё отсеклось
   }
 
   // ── BGE Cross-encoder reranker ────────────────────────────────────────────────
 
   async rerankWithBge(chunks, query) {
+    if (!chunks.length) return { chunks: [], latencyMs: 0, fallback: true };
     if (!this.bgeAvailable) {
-      // Переключаемся на эвристику если сервис недоступен
-      return this._rerankHeuristic(chunks, query);
+      return { chunks: this._rerankHeuristic(chunks, query), latencyMs: 0, fallback: true };
     }
     try {
       const t0 = Date.now();
@@ -235,7 +236,8 @@ export class RagService {
       bgeUsed = !fallback;
     }
 
-    const result = pool.slice(0, finalK);
+    const finalPool = pool.length ? pool : candidates;
+    const result = finalPool.slice(0, finalK);
 
     return {
       mode,
@@ -297,12 +299,12 @@ export class RagService {
     return (
       "Ты помощник по технической документации Infinet Wireless.\n\n" +
       "Доступные источники:\n" + sourceList +
-      "\n\nПравила:\n" +
-      "1. Отвечай ТОЛЬКО на основе предоставленного контекста.\n" +
-      "2. Если контекст не содержит ответа — верни answer: 'Информация не найдена'.\n" +
-      "3. Обязательно укажи sources — названия документов из которых взята информация.\n" +
-      "4. Обязательно укажи quotes — дословные фрагменты из контекста (1-3 цитаты).\n" +
-      "5. Верни ТОЛЬКО валидный JSON:\n" +
+      "\n\nЗадача: ответить на вопрос пользователя, используя только предоставленный контекст.\n\n" +
+      "Правила:\n" +
+      "1. Всегда формируй ответ из контекста — даже если информация частичная или косвенная.\n" +
+      "2. Укажи sources — названия документов из которых взята информация (из списка выше).\n" +
+      "3. Укажи quotes — 1-3 дословных фрагмента из контекста подтверждающих ответ.\n" +
+      "4. Верни ТОЛЬКО валидный JSON без лишнего текста:\n" +
       '{"answer": "...", "sources": ["название документа"], "quotes": ["..."]}'
     );
   }

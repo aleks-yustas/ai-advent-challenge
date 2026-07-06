@@ -165,7 +165,7 @@ retrieve_top_N  →  [filter]  →  rerank  →  final_top_K → LLM
 |---|---|---|
 | `retrieveN` | 20 | `RAG_RETRIEVE_TOP_N` |
 | `finalK` | 5 | `RAG_FINAL_TOP_K` |
-| `threshold` | 0.40 | `RAG_SIM_THRESHOLD` |
+| `threshold` | 0.65 | `RAG_SIM_THRESHOLD` |
 
 ### Пять режимов пайплайна
 
@@ -176,6 +176,18 @@ retrieve_top_N  →  [filter]  →  rerank  →  final_top_K → LLM
 | `filter` | ✓ | ✓ | ✓ | — |
 | `rerank` | ✓ | ✓ | — | ✓ |
 | `full` | ✓ | ✓ | ✓ | ✓ |
+
+**Что делает каждый режим:**
+
+- **`baseline`** — чистый cosine-поиск: embed запрос → dot product по всем чанкам → top-N → top-K в LLM. Никакой дополнительной обработки. Быстро, предсказуемо, служит точкой отсчёта для сравнения.
+
+- **`rewrite_only`** — перед embedding LLM переписывает запрос: добавляет синонимы, технические термины, английские эквиваленты. Улучшает recall на мультиязычных и нечётких запросах (русский вопрос → чанк с английскими CLI-командами).
+
+- **`filter`** — rewrite_only + threshold-фильтр: чанки с cosine < 0.65 отсекаются до реранкинга. Убирает шумные слабо-релевантные чанки. Если все отсечены — fallback на raw топ (пустой контекст не отдаётся).
+
+- **`rerank`** — rewrite_only + BGE cross-encoder переранжирует кандидатов. Cross-encoder получает пары `(query, chunk)` и вычисляет relevance score через cross-attention — видит оба текста целиком, понимает смысл лучше cosine. При недоступном Python-сервисе — автоматический fallback на heuristic: `0.65 × cosine + 0.25 × keyword_overlap + 0.10 × type_boost`.
+
+- **`full`** — всё вместе: rewrite → threshold-filter → BGE rerank → top-K в LLM. Максимальное качество за счёт максимальной латентности. Рекомендуемый режим для демонстрации.
 
 ### BGE cross-encoder vs heuristic
 
@@ -220,7 +232,7 @@ Rewrite:  "настройка VLAN тегирование портов switch vl
 Оригинальный запрос используется для keyword overlap — он ближе к намерению пользователя.
 
 #### 2. Threshold Filter
-Чанки с cosine < `threshold` (по умолчанию 0.75) отсекаются перед реранкингом. Если все отсечены — берётся raw топ.
+Чанки с cosine < `threshold` (по умолчанию 0.65) отсекаются перед реранкингом. Если все отсечены — берётся raw топ.
 
 #### 3. Реранкинг — два режима
 
@@ -250,7 +262,7 @@ finalScore = 0.5 × (llm_score / 10) + 0.5 × cosine
 query
   → rewriteQuery (LLM)          если queryRewriteEnabled
   → _rawSearch (cosine, top 15)
-  → filterByThreshold (0.75)
+  → filterByThreshold (0.65)
   → rerank: heuristic | model
   → top-K
 ```
@@ -327,7 +339,7 @@ query
 |---|---|---|
 | Стратегия поиска | `elements` | `RAG_STRATEGY=fixed` |
 | topK | 10 (поиск), 5 (вывод) | `RAG_TOP_K=5` |
-| Порог (threshold) | 0.75 | `/rag threshold 0.8` |
+| Порог (threshold) | 0.65 | `/rag threshold 0.8` |
 | Режим реранкинга | `heuristic` | `/rag rerank model` |
 | Query rewriting | включён | `/rag rewrite off` |
 | Модель эмбеддингов | `nomic-embed-text` | `RAG_EMBED_MODEL=...` |
@@ -353,6 +365,64 @@ query
 /rag compare <вопрос>     — Day 23: без RAG / raw cosine / filter+rerank+rewrite
 /rag cite <вопрос>        — Day 24: ответ с цитатами и источниками (file:// ссылки)
 
-/rag eval                 — прогон 10 вопросов (Day 22/23)
+/rag eval                 — прогон 10 вопросов в текущем режиме пайплайна
+/rag eval-vs              — прогон 10 вопросов: без RAG vs с RAG + chunk_id/score/section
 /rag eval-cite            — прогон 10 вопросов с цитатами и статистикой (Day 24)
+/rag eval-modes           — сравнение всех 5 режимов: Hit@K, позиция, латентность
+/rag eval-modes <режим>   — один режим (baseline / rewrite_only / filter / rerank / full)
+/rag chat                 — День 25: запустить мини-чат (показывает команду запуска)
 ```
+
+---
+
+## День 25 — Мини-чат с RAG + памятью задачи
+
+### Запуск
+
+```bash
+cd ai-advent-challenge
+node tasks/rag-chat.js
+```
+
+### Архитектура
+
+```
+Ввод пользователя
+  → searchFull(mode=full)   — RAG: top-5 чанков
+  → buildContext(chunks)    — форматирование контекста
+  → LLM(system: task_state + RAG, messages: history)  — ответ с учётом истории
+  → вывод ответа + источники (title, section, score)
+  → updateTaskState()       — фоновый LLM-вызов: обновить память задачи
+```
+
+### Память задачи (task state)
+
+После каждого хода лёгкий LLM-вызов извлекает из истории:
+
+```json
+{
+  "goal": "настроить VLAN на порту коммутатора R5000",
+  "constraints": ["только CLI", "VLAN 100-200"],
+  "clarified_terms": { "коммутатор": "MAC Switch в WANFleX" }
+}
+```
+
+Память инжектируется в системный промпт следующего хода — ассистент не теряет контекст задачи даже если пользователь переключается на смежные вопросы.
+
+### Команды внутри чата
+
+```
+/state    — показать текущую память задачи
+/history  — показать историю диалога
+/clear    — сбросить историю и память
+/exit     — выход
+```
+
+### Отличие от предыдущих дней
+
+| | День 22–24 | День 25 |
+|---|---|---|
+| История диалога | нет (single-shot) | да (multi-turn) |
+| Источники | только в `/rag cite` | всегда, в каждом ответе |
+| Память задачи | нет | да (goal / constraints / terms) |
+| Режим поиска | по команде | автоматически на каждый вопрос |

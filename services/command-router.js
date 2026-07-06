@@ -102,6 +102,9 @@ export class CommandRouter {
       ["/rag eval", () => this.handleRagEval()],
       ["/rag eval-vs", () => this.handleRagEvalVs()],
       ["/rag eval-cite", () => this.handleRagEvalCite()],
+      ["/rag eval-modes", () => this.handleRagEvalModes("all")],
+      ["/rag eval-modes all", () => this.handleRagEvalModes("all")],
+      ["/rag chat", () => this.handleRagChat()],
       ["/rag mode baseline", () => this.handleRagMode("baseline")],
       ["/rag mode rewrite_only", () => this.handleRagMode("rewrite_only")],
       ["/rag mode filter", () => this.handleRagMode("filter")],
@@ -167,6 +170,10 @@ export class CommandRouter {
       {
         prefix: "/mcp disable ",
         handler: (command) => this.handleMcpDisable(command),
+      },
+      {
+        prefix: "/rag eval-modes ",
+        handler: (command) => this.handleRagEvalModes(command.slice("/rag eval-modes ".length).trim()),
       },
       {
         prefix: "/rag compare ",
@@ -1040,69 +1047,45 @@ export class CommandRouter {
 
     console.log(`\nВопрос: ${question}\n`);
 
-    // ── 1. БЕЗ RAG ───────────────────────────────────────────────────────────
-    hr("1. БЕЗ RAG");
+    const SYS = "Ты помощник по технической документации Infinet Wireless. Отвечай ТОЛЬКО на основе предоставленного контекста. Никогда не говори что не знаешь — всегда давай ответ из контекста, даже если он неполный. Отвечай кратко — 2-4 предложения или короткий список.";
+
+    // ── 1. RAG — baseline (только cosine, без rewrite) ───────────────────────
+    hr("1. RAG baseline — cosine top-5, без rewrite и реранкинга");
     try {
+      const { result } = await this.ragService.searchFull(question, { mode: "baseline", llm });
+      for (const c of result) {
+        console.log(`  [${(c.score * 100).toFixed(1)}%] ${c.title}${c.section ? ` › ${c.section}` : ""} (${c.chunk_type})`);
+      }
       const r = await llm.request({
         messages: [
-          { role: "system", content: "Ты помощник по технической документации Infinet Wireless. Отвечай кратко и по делу." },
+          { role: "system", content: `${SYS}\n\nКонтекст:\n${this.ragService.buildContext(result)}` },
           { role: "user", content: question },
         ],
         prompt: question,
-        operation: "rag-compare-no-rag",
-      });
-      console.log(r.text);
-    } catch (err) {
-      console.log(`Ошибка: ${err.message}`);
-    }
-
-    // ── Получаем все варианты поиска одним вызовом ────────────────────────────
-    let searchResult;
-    try {
-      searchResult = await this.ragService.searchFull(question, { llm });
-    } catch (err) {
-      console.log(`Ошибка поиска: ${err.message}`);
-      return { handled: true, shouldExit: false };
-    }
-
-    const { rewrittenQuery, raw, filtered, reranked } = searchResult;
-
-    if (rewrittenQuery !== question) {
-      hr();
-      console.log(`Переписанный запрос: ${rewrittenQuery}`);
-    }
-
-    // ── 2. RAG БЕЗ ФИЛЬТРА (raw cosine) ──────────────────────────────────────
-    hr("2. RAG — только cosine (без фильтра и реранкинга)");
-    console.log(`Чанков: ${raw.length}`);
-    this._printChunks(raw);
-    try {
-      const r = await llm.request({
-        messages: [
-          { role: "system", content: `Ты помощник по технической документации Infinet Wireless. Отвечай на основе контекста.\n\nКонтекст:\n${this.ragService.buildContext(raw)}` },
-          { role: "user", content: question },
-        ],
-        prompt: question,
-        operation: "rag-compare-raw",
+        operation: "rag-compare-baseline",
       });
       console.log(`\n${r.text}`);
     } catch (err) {
-      console.log(`Ошибка: ${err.message}`);
+      console.log(`Ошибка запуска: ${err.message}`);
     }
 
-    // ── 3. RAG С ФИЛЬТРОМ + РЕРАНКИНГОМ ──────────────────────────────────────
-    hr(`3. RAG — порог ${this.ragService.threshold} + реранкинг + query rewrite`);
-    console.log(`После фильтра: ${filtered.length} / ${raw.length * 2 > 15 ? raw.length * 2 : 15} чанков`);
-    console.log(`После реранкинга (topK=${this.ragService.topK}): ${reranked.length}`);
-    this._printChunks(reranked);
+    // ── 2. RAG — full (rewrite + filter + rerank) ─────────────────────────────
+    hr(`2. RAG full — rewrite → filter(>${this.ragService.threshold}) → heuristic rerank → top-5`);
     try {
+      const { result, candidates, rewrittenQuery, stats } = await this.ragService.searchFull(question, { mode: "full", llm });
+      if (rewrittenQuery !== question) console.log(`  Запрос: ${rewrittenQuery}`);
+      console.log(`  Retrieve: ${stats.retrieveN} → filter: -${stats.filteredOut} → итого: ${result.length}`);
+      const chunks = result.length ? result : candidates.slice(0, this.ragService.finalK);
+      for (const c of chunks) {
+        console.log(`  [${(c.score * 100).toFixed(1)}%] ${c.title}${c.section ? ` › ${c.section}` : ""} (${c.chunk_type})`);
+      }
       const r = await llm.request({
         messages: [
-          { role: "system", content: `Ты помощник по технической документации Infinet Wireless. Отвечай на основе контекста.\n\nКонтекст:\n${this.ragService.buildContext(reranked)}` },
+          { role: "system", content: `${SYS}\n\nКонтекст:\n${this.ragService.buildContext(chunks)}` },
           { role: "user", content: question },
         ],
         prompt: question,
-        operation: "rag-compare-reranked",
+        operation: "rag-compare-full",
       });
       console.log(`\n${r.text}`);
     } catch (err) {
@@ -1408,7 +1391,7 @@ export class CommandRouter {
         const context = this.ragService.buildContext(reranked);
         const resultRag = await llm.request({
           messages: [
-            { role: "system", content: `Ты помощник по технической документации Infinet Wireless. Отвечай кратко на основе контекста.\n\nКонтекст:\n${context}` },
+            { role: "system", content: `Ты помощник по технической документации Infinet Wireless. Используй предоставленный контекст как основной источник, отвечай кратко.\n\nКонтекст:\n${context}` },
             { role: "user", content: q.question },
           ],
           prompt: q.question,
@@ -1420,6 +1403,111 @@ export class CommandRouter {
         console.log(`Ошибка: ${err.message}`);
       }
       console.log(`\n${"═".repeat(62)}\n`);
+    }
+
+    return { handled: true, shouldExit: false };
+  }
+
+  async handleRagChat() {
+    console.log("\nДень 25 — Мини-чат с RAG + памятью задачи");
+    console.log("Запустите отдельным процессом:");
+    console.log("\n  node tasks/rag-chat.js\n");
+    console.log("Команды внутри чата: /state  /history  /clear  /exit");
+    return { handled: true, shouldExit: false };
+  }
+
+  async handleRagEvalModes(modeArg = "all") {
+    if (!this.ragService?.initialized) {
+      console.log("RAG не инициализирован.");
+      return { handled: true, shouldExit: false };
+    }
+
+    const { PIPELINE_MODES } = await import("./rag-service.js");
+
+    const modes = modeArg === "all" ? PIPELINE_MODES : [modeArg];
+    if (!PIPELINE_MODES.includes(modes[0])) {
+      console.log(`Неизвестный режим: ${modes[0]}`);
+      console.log(`Доступные: all, ${PIPELINE_MODES.join(", ")}`);
+      return { handled: true, shouldExit: false };
+    }
+
+    const { readFile } = await import("node:fs/promises");
+    const { resolve } = await import("node:path");
+    let evalData;
+    try {
+      evalData = JSON.parse(await readFile(resolve("tasks/rag-eval.json"), "utf-8"));
+    } catch {
+      console.log("Не удалось загрузить tasks/rag-eval.json");
+      return { handled: true, shouldExit: false };
+    }
+
+    const questions = evalData.questions;
+    const llm = this._llm;
+    const rag = this.ragService;
+    const K = rag.finalK;
+    const hr = (ch = "─", n = 68) => ch.repeat(n);
+
+    function findHitPos(result, expectedSources) {
+      for (let i = 0; i < result.length; i++) {
+        const title = (result[i].title || "").toLowerCase();
+        for (const src of expectedSources) {
+          if (title.includes(src.toLowerCase())) return i + 1;
+        }
+      }
+      return null;
+    }
+
+    const allResults = [];
+
+    for (const mode of modes) {
+      console.log(`\n${hr("═")}`);
+      console.log(`Режим: ${mode.toUpperCase()}`);
+      console.log(hr());
+
+      let totalLatency = 0;
+      const rows = [];
+
+      for (const q of questions) {
+        const t0 = Date.now();
+        const { result, stats } = await rag.searchFull(q.question, { mode, llm });
+        const latency = Date.now() - t0;
+        totalLatency += latency;
+
+        const pos = findHitPos(result, q.expected_sources);
+        rows.push({ id: q.id, question: q.question, hitPos: pos, hit: pos !== null, latency, stats });
+
+        const posStr = pos ? `pos:${pos}` : "miss";
+        const bge = stats?.bgeUsed ? ` bge:${stats.latency?.bgeMs}мс` : "";
+        console.log(`  [${q.id}] ${posStr.padEnd(6)} ${latency}мс${bge}  ${q.question.slice(0, 55)}`);
+      }
+
+      const hits = rows.filter((r) => r.hit).length;
+      const positions = rows.filter((r) => r.hitPos).map((r) => r.hitPos);
+      const meanPos = positions.length ? (positions.reduce((a, b) => a + b, 0) / positions.length).toFixed(1) : "—";
+      const hitRate = ((hits / questions.length) * 100).toFixed(0);
+      const avgLatency = Math.round(totalLatency / questions.length);
+
+      console.log(hr());
+      console.log(`Hit@${K}: ${hits}/${questions.length} (${hitRate}%)  Средняя позиция: ${meanPos}  Латентность: ${avgLatency} мс`);
+      allResults.push({ mode, hits, hitRate, meanPos, avgLatency });
+    }
+
+    if (allResults.length > 1) {
+      console.log(`\n${hr("═")}`);
+      console.log("СВОДНАЯ ТАБЛИЦА");
+      console.log(hr("═"));
+      console.log(`${"Режим".padEnd(14)} ${"Hit@K".padStart(6)} ${"Позиция".padStart(8)} ${"Латентность".padStart(12)}`);
+      console.log(hr());
+      for (const r of allResults) {
+        console.log(
+          `${r.mode.padEnd(14)} ${(r.hitRate + "%").padStart(6)} ${String(r.meanPos).padStart(8)} ${(r.avgLatency + " мс").padStart(12)}`
+        );
+      }
+      console.log(hr());
+      const best = allResults.reduce((a, b) => (parseInt(a.hitRate) >= parseInt(b.hitRate) ? a : b));
+      const fastest = allResults.reduce((a, b) => (a.avgLatency <= b.avgLatency ? a : b));
+      console.log(`\nЛучший hit rate:  ${best.mode} (${best.hitRate}%)`);
+      console.log(`Самый быстрый:    ${fastest.mode} (${fastest.avgLatency} мс)`);
     }
 
     return { handled: true, shouldExit: false };
