@@ -12,6 +12,7 @@ export const agentConfig = {
   usageFile: "data/usage.json",
   requestLogFile: "data/request-log.json",
   memoryFile: "data/memory.json",
+  localLlmOptimizationFile: "data/local-llm-optimization.json",
   storage: {
     format: "json",
     pretty: true,

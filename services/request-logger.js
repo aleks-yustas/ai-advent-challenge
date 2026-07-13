@@ -2,7 +2,9 @@ import { randomUUID } from "node:crypto";
 import { JsonStore } from "./json-store.js";
 
 function preview(text, maxChars = 800) {
-  const value = String(text || "").replace(/\s+/g, " ").trim();
+  const value = String(text || "")
+    .replace(/\s+/g, " ")
+    .trim();
   return value.length > maxChars ? `${value.slice(0, maxChars)}...` : value;
 }
 
@@ -79,6 +81,7 @@ export class RequestLogger {
             temperature: options.temperature,
             topP: options.topP,
             topK: options.topK,
+            numCtx: options.numCtx,
             maxTokens: options.maxTokens,
             reasoningEffort: options.reasoningEffort,
           }

@@ -39,6 +39,7 @@ import { TokenAccountingService } from "./services/token-accounting.js";
 import { TaskWorkflowService } from "./services/task-workflow.js";
 import { TaskPolicyService } from "./services/task-policy.js";
 import { RagService } from "./services/rag-service.js";
+import { LocalLlmOptimizer } from "./services/local-llm-optimizer.js";
 
 dotenv.config({ quiet: true });
 
@@ -48,10 +49,52 @@ const historyPath = resolve(agentConfig.historyFile);
 const usagePath = resolve(agentConfig.usageFile);
 const requestLogPath = resolve(agentConfig.requestLogFile);
 const memoryPath = resolve(agentConfig.memoryFile);
+const localLlmOptimizationPath = resolve(agentConfig.localLlmOptimizationFile);
 
-const VERBOSE_STATUS = process.env.VERBOSE_STATUS === "1" || process.argv.includes("--verbose");
+const VERBOSE_STATUS =
+  process.env.VERBOSE_STATUS === "1" || process.argv.includes("--verbose");
+
+function resolveLlmRuntimeConfig(
+  providerOverride = null,
+  modelOverride = null,
+) {
+  const provider = String(
+    providerOverride ||
+      process.env.LLM_PROVIDER ||
+      (process.env.OLLAMA_BASE_URL || process.env.OLLAMA_MODEL
+        ? "ollama"
+        : "deepseek"),
+  ).toLowerCase();
+
+  if (provider === "ollama") {
+    return {
+      provider,
+      apiKey: process.env.OLLAMA_API_KEY || "ollama",
+      baseURL: process.env.OLLAMA_BASE_URL || "http://127.0.0.1:11434/v1",
+      model: modelOverride || process.env.OLLAMA_MODEL || "qwen2.5:7b",
+      llmConfig: {
+        stream: false,
+        temperature: 0.2,
+        topP: 1,
+      },
+    };
+  }
+
+  return {
+    provider: "deepseek",
+    apiKey: process.env.DEEPSEEK_KEY || process.env.OPENAI_API_KEY,
+    baseURL: process.env.DEEPSEEK_BASE_URL || "https://api.deepseek.com",
+    model: modelOverride || process.env.DEEPSEEK_MODEL || agentConfig.model,
+    llmConfig: agentConfig.deepseek,
+  };
+}
 
 async function main() {
+  const llmRuntime = resolveLlmRuntimeConfig();
+  const runtimeAgentConfig = {
+    ...agentConfig,
+    model: llmRuntime.model,
+  };
   const workflowStatusReporter = (title, detail = "") => {
     if (VERBOSE_STATUS) {
       const text = detail ? `${title}: ${detail}` : title;
@@ -66,9 +109,9 @@ async function main() {
 
   const tokenAccounting = new TokenAccountingService({
     usagePath,
-    model: agentConfig.model,
-    pricing: agentConfig.pricing,
-    storage: agentConfig.storage,
+    model: runtimeAgentConfig.model,
+    pricing: runtimeAgentConfig.pricing,
+    storage: runtimeAgentConfig.storage,
   });
   await tokenAccounting.load();
 
@@ -98,28 +141,49 @@ async function main() {
   await requestLogger.load();
 
   const llm = new LlmService({
-    apiKey: process.env.DEEPSEEK_KEY || process.env.OPENAI_API_KEY,
-    baseURL: process.env.DEEPSEEK_BASE_URL || "https://api.deepseek.com",
-    model: agentConfig.model,
+    apiKey: llmRuntime.apiKey,
+    baseURL: llmRuntime.baseURL,
+    model: llmRuntime.model,
+    provider: llmRuntime.provider,
     tokenAccounting,
     requestLogger,
-    deepseekConfig: agentConfig.deepseek,
-    maxOutputTokens: agentConfig.maxOutputTokens,
+    deepseekConfig: llmRuntime.llmConfig,
+    maxOutputTokens: runtimeAgentConfig.maxOutputTokens,
   });
+
+  const localLlmOptimizer = new LocalLlmOptimizer({
+    filePath: localLlmOptimizationPath,
+    storage: agentConfig.storage,
+    defaultModel: process.env.LOCAL_LLM_MODEL || "qwen2.5:7b",
+  });
+  await localLlmOptimizer.load();
+
+  async function switchLlmRuntime({ provider = null, model = null } = {}) {
+    const current = llm.getRuntimeInfo();
+    const next = resolveLlmRuntimeConfig(
+      provider || current.provider,
+      model || current.model,
+    );
+    llm.configureRuntime(next);
+    runtimeAgentConfig.model = next.model;
+    runtimeAgentConfig.llmProvider = next.provider;
+    tokenAccounting.setModel(next.model);
+    return next;
+  }
 
   const memory = new MemoryService({
     memoryPath,
     analysisPrompt: memoryPrompt,
     llm,
     storage: agentConfig.storage,
-    payloadFormat: agentConfig.payloadFormat?.memory,
+    payloadFormat: runtimeAgentConfig.payloadFormat?.memory,
   });
   await memory.load();
 
   const agentRegistry = new AgentRegistry({
-    agents: agentConfig.agents,
-    activeAgentPath: agentConfig.activeAgentFile,
-    storage: agentConfig.storage,
+    agents: runtimeAgentConfig.agents,
+    activeAgentPath: runtimeAgentConfig.activeAgentFile,
+    storage: runtimeAgentConfig.storage,
   });
   await agentRegistry.load();
 
@@ -151,7 +215,7 @@ async function main() {
 
   const toolExecutor = new ToolExecutor(
     [
-      { name: "weather",   service: weatherService },
+      { name: "weather", service: weatherService },
       { name: "scheduler", service: new SchedulerMcpAdapter(scheduler) },
       ...mcpRegistry.getEnabledServices(),
     ],
@@ -162,13 +226,15 @@ async function main() {
   const ragService = new RagService();
   const ragInitResult = await ragService.initialize();
   if (ragInitResult.ok) {
-    console.log(`RAG загружен: ${ragInitResult.chunks} чанков. Включите командой /rag on`);
+    console.log(
+      `RAG загружен: ${ragInitResult.chunks} чанков. Включите командой /rag on`,
+    );
   } else {
     console.log(`RAG недоступен: ${ragInitResult.error}`);
   }
 
   const agent = new AssistantAgent({
-    config: agentConfig,
+    config: runtimeAgentConfig,
     llm,
     tokenAccounting,
     memory,
@@ -182,7 +248,7 @@ async function main() {
   });
 
   const commandRouter = new CommandRouter({
-    config: agentConfig,
+    config: runtimeAgentConfig,
     history,
     tokenAccounting,
     fileContext,
@@ -195,9 +261,11 @@ async function main() {
     toolExecutor,
     mcpRegistry,
     ragService,
+    llm,
+    switchLlmRuntime,
+    localLlmOptimizer,
     startedAt,
   });
-  commandRouter._llm = llm;
 
   const rl = readline.createInterface({
     input,
@@ -211,6 +279,7 @@ async function main() {
         tokenAccounting,
         agentRegistry.getActiveAgent(),
         taskWorkflow.getStatus(),
+        commandRouter.getChatMode(),
       ),
     );
     rl.prompt();
@@ -235,7 +304,7 @@ async function main() {
   clearConsole();
   printWelcome({
     name: agentConfig.name,
-    model: agentConfig.model,
+    model: runtimeAgentConfig.model,
     activeAgent: agentRegistry.getActiveAgent(),
   });
   promptUser();
@@ -261,6 +330,34 @@ async function main() {
     }
 
     try {
+      if (commandRouter.isLocalRawMode()) {
+        const runtime = llm.getRuntimeInfo();
+        if (
+          runtime.provider !== "ollama" &&
+          runtime.provider !== "ollama-native"
+        ) {
+          throw new Error(
+            "local-raw режим требует локального провайдера ollama. Выполните /chat mode local ещё раз или /provider use ollama.",
+          );
+        }
+
+        const directResult = await llm.request({
+          messages: [{ role: "user", content: command }],
+          prompt: command,
+          operation: "local-raw-chat",
+          options: {
+            reasoningEffort: null,
+            thinking: false,
+          },
+        });
+        clearStatusLine();
+        printAgentAnswer(directResult.text, { name: "LocalLLM" });
+        printAnswerUsage(tokenAccounting.getLastRecord());
+        console.log("");
+        promptUser();
+        continue;
+      }
+
       const result = await agent.chat(command);
       clearStatusLine();
 
@@ -292,9 +389,15 @@ async function main() {
           console.log(result.workflowNotice);
           console.log("");
         }
-        printOperationUsage(result.startResult.accountingRecord, "Оркестрация задачи");
+        printOperationUsage(
+          result.startResult.accountingRecord,
+          "Оркестрация задачи",
+        );
         printWorkflowStageResult(result.stageResult);
-        printOperationUsage(result.stageResult.accountingRecord, `Этап ${result.stageResult.stage} workflow`);
+        printOperationUsage(
+          result.stageResult.accountingRecord,
+          `Этап ${result.stageResult.stage} workflow`,
+        );
         printWorkflowStatus(result.workflowStatus);
         promptUser();
         continue;
@@ -312,7 +415,10 @@ async function main() {
           console.log(result.workflowNotice);
           console.log("");
         }
-        printOperationUsage(result.startResult.accountingRecord, "Оркестрация задачи");
+        printOperationUsage(
+          result.startResult.accountingRecord,
+          "Оркестрация задачи",
+        );
         printWorkflowStatus(result.workflowStatus);
         promptUser();
         continue;

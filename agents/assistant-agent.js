@@ -67,13 +67,21 @@ export class AssistantAgent {
   }
 
   async chat(prompt) {
-    this.reportStatus("Запрос отправлен", "Передаю сообщение в пайплайн агента.");
+    this.reportStatus(
+      "Запрос отправлен",
+      "Передаю сообщение в пайплайн агента.",
+    );
     const currentTaskBeforeUpdate = this.memory?.getCurrentTask?.() || null;
     const activeAgent = this.agentRegistry.getActiveAgent();
 
-    const intent = classifyMessageIntent(prompt, { currentTask: currentTaskBeforeUpdate });
+    const intent = classifyMessageIntent(prompt, {
+      currentTask: currentTaskBeforeUpdate,
+    });
 
-    this.reportStatus("Тип запроса определен", `Intent: ${intent.kind}${intent.reason ? ` | ${intent.reason}` : ""}`);
+    this.reportStatus(
+      "Тип запроса определен",
+      `Intent: ${intent.kind}${intent.reason ? ` | ${intent.reason}` : ""}`,
+    );
 
     const tasksBeforeUpdate = this.memory ? this.memory.getTasks() : [];
     this.history.addUser(prompt);
@@ -100,7 +108,10 @@ export class AssistantAgent {
     }
 
     if (intent.kind === "memory_update") {
-      this.reportStatus("Обновляю память", "Сообщение распознано как обновление правил работы.");
+      this.reportStatus(
+        "Обновляю память",
+        "Сообщение распознано как обновление правил работы.",
+      );
       const acknowledgement = `Принял. Сохраняю это как правило работы: ${prompt}.`;
       this.history.addAssistant(acknowledgement, {
         agentId: activeAgent.id,
@@ -114,7 +125,9 @@ export class AssistantAgent {
     if (this.taskWorkflow) {
       const workflowStatus = this.taskWorkflow.getStatus();
 
-      const isExplicitWorkflow = intent.kind === "task_request" && intent.reason === "explicit workflow keyword";
+      const isExplicitWorkflow =
+        intent.kind === "task_request" &&
+        intent.reason === "explicit workflow keyword";
 
       if (
         workflowStatus.workflow.activeTaskId &&
@@ -127,10 +140,16 @@ export class AssistantAgent {
         };
       }
 
-      let workflowTask = this.resolveWorkflowTask({ tasksBeforeUpdate, memoryUpdateResult });
+      let workflowTask = this.resolveWorkflowTask({
+        tasksBeforeUpdate,
+        memoryUpdateResult,
+      });
 
       if (!workflowTask && isExplicitWorkflow) {
-        this.reportStatus("Добавляю задачу в список", "Создаю задачу по запросу.");
+        this.reportStatus(
+          "Добавляю задачу в список",
+          "Создаю задачу по запросу.",
+        );
         workflowTask = await this.memory.createTask({
           title: buildFallbackTaskTitle(prompt),
           sourceMessage: prompt,
@@ -147,19 +166,30 @@ export class AssistantAgent {
         };
       }
 
-      if (workflowTask && (isExplicitWorkflow || intent.kind === "continue_task")) {
-        this.reportStatus("Запускаю workflow", `Активирую state machine для задачи: ${workflowTask.title}`);
+      if (
+        workflowTask &&
+        (isExplicitWorkflow || intent.kind === "continue_task")
+      ) {
+        this.reportStatus(
+          "Запускаю workflow",
+          `Активирую state machine для задачи: ${workflowTask.title}`,
+        );
         const policyCheck = this.taskPolicy?.evaluateTask({
           userPrompt: prompt,
           task: workflowTask,
         });
 
         if (policyCheck && !policyCheck.allowed) {
-          const rejectedTask = await this.memory.rejectTaskByPolicy(workflowTask.id, policyCheck);
+          const rejectedTask = await this.memory.rejectTaskByPolicy(
+            workflowTask.id,
+            policyCheck,
+          );
           return { type: "workflow-rejected", task: rejectedTask, policyCheck };
         }
 
-        const startResult = await this.taskWorkflow.start(workflowTask.id, { userPrompt: prompt });
+        const startResult = await this.taskWorkflow.start(workflowTask.id, {
+          userPrompt: prompt,
+        });
 
         return {
           type: "workflow-start-pending",
@@ -171,18 +201,22 @@ export class AssistantAgent {
       }
     }
 
-    const isTaskIntent = ["task_request", "continue_task"].includes(intent.kind);
+    const isTaskIntent = ["task_request", "continue_task"].includes(
+      intent.kind,
+    );
     const hasTools = Boolean(this.toolExecutor?.isEnabled());
 
     // When tools are available, replace full memory blocks with a compact index.
     // The agent calls get_memory(sections) to load only what it needs.
-    const contextProfile = hasTools ? "index" : (isTaskIntent ? "task" : "light");
+    const contextProfile = hasTools ? "index" : isTaskIntent ? "task" : "light";
     let context = this.contextAssembler.assemble({
       includeTaskContext: isTaskIntent && !hasTools,
       contextProfile,
-      recentMessagesLimit: hasTools ? 2 : (isTaskIntent ? 5 : 3),
+      recentMessagesLimit: hasTools ? 2 : isTaskIntent ? 5 : 3,
       includeFiles: isTaskIntent,
-      hasWeatherContext: Boolean(this.toolExecutor?.weatherService?.lastWeather),
+      hasWeatherContext: Boolean(
+        this.toolExecutor?.weatherService?.lastWeather,
+      ),
     });
 
     // Build slim base messages for tool-result rounds: system prompt + user message only.
@@ -195,8 +229,11 @@ export class AssistantAgent {
     let ragChunks = [];
     if (this.ragService?.isEnabled() && this.ragService?.active) {
       try {
-        this.reportStatus("RAG поиск", "Ищу релевантные фрагменты документации...");
-        ragChunks = await this.ragService.search(prompt);
+        this.reportStatus(
+          "RAG поиск",
+          "Ищу релевантные фрагменты документации...",
+        );
+        ragChunks = await this.ragService.search(prompt, this.llm);
         if (ragChunks.length) {
           const ragContext = this.ragService.buildContext(ragChunks);
           const ragNote = `\n\n---\nРелевантные фрагменты документации (RAG):\n${ragContext}\n---`;
@@ -204,7 +241,10 @@ export class AssistantAgent {
           const msgs = [...context.messages];
           const sysIdx = msgs.findIndex((m) => m.role === "system");
           if (sysIdx !== -1) {
-            msgs[sysIdx] = { ...msgs[sysIdx], content: msgs[sysIdx].content + ragNote };
+            msgs[sysIdx] = {
+              ...msgs[sysIdx],
+              content: msgs[sysIdx].content + ragNote,
+            };
           }
           context = { ...context, messages: msgs };
         }
@@ -238,10 +278,17 @@ export class AssistantAgent {
         const calledTools = []; // track all tool names for post-loop summary
         const MAX_ROUNDS = 8;
 
-        for (let round = 0; round < MAX_ROUNDS && result.toolCalls?.length; round++) {
+        for (
+          let round = 0;
+          round < MAX_ROUNDS && result.toolCalls?.length;
+          round++
+        ) {
           const roundNames = result.toolCalls.map((c) => c.function.name);
           calledTools.push(...roundNames);
-          this.reportStatus("Вызываю инструменты", `Раунд ${round + 1}: ${roundNames.join(", ")}`);
+          this.reportStatus(
+            "Вызываю инструменты",
+            `Раунд ${round + 1}: ${roundNames.join(", ")}`,
+          );
 
           toolChain.push(result.toolCallsMessage);
 
@@ -249,12 +296,19 @@ export class AssistantAgent {
             let toolContent;
             try {
               const args = JSON.parse(toolCall.function.arguments);
-              const toolResult = await this.toolExecutor.execute(toolCall.function.name, args);
+              const toolResult = await this.toolExecutor.execute(
+                toolCall.function.name,
+                args,
+              );
               toolContent = JSON.stringify(toolResult);
             } catch (err) {
               toolContent = JSON.stringify({ error: err.message });
             }
-            toolChain.push({ role: "tool", tool_call_id: toolCall.id, content: toolContent });
+            toolChain.push({
+              role: "tool",
+              tool_call_id: toolCall.id,
+              content: toolContent,
+            });
           }
 
           this.reportStatus("Думаю", "Обрабатываю результаты инструментов.");
@@ -267,7 +321,7 @@ export class AssistantAgent {
             agent: activeAgent,
             requestParts: context.parts,
             // Last round: no tools — force text answer, saves ~600 input tokens
-            tools: isLastRound ? null : (tools.length ? tools : null),
+            tools: isLastRound ? null : tools.length ? tools : null,
             options: chatOptions,
           });
         }

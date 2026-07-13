@@ -55,17 +55,29 @@ function buildWorkflowPromptLabel(workflowStatus = null) {
   return `workflow: ${stage} | ${waiting}`;
 }
 
+function buildChatModeLabel(chatMode = "agent") {
+  if (chatMode === "local-raw") {
+    return "режим: local-raw";
+  }
+
+  return null;
+}
+
 export function buildPrompt(
   tokenAccounting,
   activeAgent = null,
   workflowStatus = null,
+  chatMode = "agent",
 ) {
   const agentLine = activeAgent ? `агент: ${activeAgent.name}` : null;
   const workflowLine = buildWorkflowPromptLabel(workflowStatus);
+  const chatModeLine = buildChatModeLabel(chatMode);
   const header = agentLine
-    ? `${buildStatusLine(tokenAccounting)} | ${agentLine}${workflowLine ? ` | ${workflowLine}` : ""}`
-    : workflowLine
-      ? `${buildStatusLine(tokenAccounting)} | ${workflowLine}`
-      : buildStatusLine(tokenAccounting);
+    ? `${buildStatusLine(tokenAccounting)} | ${agentLine}${chatModeLine ? ` | ${chatModeLine}` : ""}${workflowLine ? ` | ${workflowLine}` : ""}`
+    : chatModeLine
+      ? `${buildStatusLine(tokenAccounting)} | ${chatModeLine}${workflowLine ? ` | ${workflowLine}` : ""}`
+      : workflowLine
+        ? `${buildStatusLine(tokenAccounting)} | ${workflowLine}`
+        : buildStatusLine(tokenAccounting);
   return colorize(`[${header}]\n> `, ANSI.blue);
 }

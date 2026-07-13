@@ -16,6 +16,16 @@ export function printHelp() {
   console.log(sectionTitle("=== Help ==="));
   console.log("/help      Справка");
   console.log("/info      Информация об агенте");
+  console.log("/model     Текущая модель и base URL");
+  console.log("/model list Список доступных моделей");
+  console.log("/model use <name> Переключить модель без перезапуска");
+  console.log("/provider  Текущий LLM provider");
+  console.log("/provider use ollama|deepseek Переключить provider");
+  console.log("/chat mode            Текущий режим чата");
+  console.log("/chat mode agent      Обычный режим агента");
+  console.log(
+    "/chat mode local      Прямой запрос в локальную LLM без промпта SysAdmin",
+  );
   console.log("/history   История диалога");
   console.log("/stats     Статистика");
   console.log("/usage     Токены и стоимость");
@@ -45,9 +55,13 @@ export function printHelp() {
   console.log("/workflow status Статус state machine");
   console.log("/workflow start <id> Запустить planning для задачи");
   console.log("/workflow run Выполнить текущий этап");
-  console.log("/workflow approve Подтвердить завершение этапа и перейти дальше");
+  console.log(
+    "/workflow approve Подтвердить завершение этапа и перейти дальше",
+  );
   console.log("/workflow retry-planning Повторить planning заново");
-  console.log("/workflow back-planning Вернуть execution/validation в planning");
+  console.log(
+    "/workflow back-planning Вернуть execution/validation в planning",
+  );
   console.log("/workflow reset         Сбросить активный workflow");
   console.log(
     "/compress-history Сжать текущую историю в facts и оставить последние 5 сообщений",
@@ -62,37 +76,101 @@ export function printHelp() {
   console.log("/weather now <lat> <lon> [lang]  Текущая погода");
   console.log("/weather forecast <lat> <lon> [days] [lang]  Прогноз");
   console.log("/weather summary <lat> <lon> [lang]  Краткая сводка");
-  console.log("/weather compare <lat1> <lon1> <lat2> <lon2> [lang]  Сравнить две точки");
+  console.log(
+    "/weather compare <lat1> <lon1> <lat2> <lon2> [lang]  Сравнить две точки",
+  );
   console.log(sectionTitle("=== MCP Servers ==="));
   console.log("/mcp                        Список серверов");
   console.log("/mcp tools <name>           Инструменты сервера");
   console.log("/mcp add <name> --url <url> Добавить HTTP сервер");
-  console.log("/mcp add <name> --command <cmd> [--args '[...]']  Добавить stdio сервер");
+  console.log(
+    "/mcp add <name> --command <cmd> [--args '[...]']  Добавить stdio сервер",
+  );
   console.log("/mcp enable <name>          Включить сервер");
   console.log("/mcp disable <name>         Отключить сервер");
   console.log("/mcp remove <name>          Удалить сервер");
   console.log("/mcp reload                 Перечитать конфиг и переподключить");
   console.log(sectionTitle("=== RAG (поиск по документации) ==="));
-  console.log("/rag on              Включить RAG-режим (контекст в каждый запрос)");
+  console.log(
+    "/rag on              Включить RAG-режим (контекст в каждый запрос)",
+  );
   console.log("/rag off             Выключить");
   console.log("/rag status          Параметры, режимы, кол-во чанков");
-  console.log("/rag threshold <0..1>  Порог отсечения по cosine (по умолчанию 0.40)");
+  console.log(
+    "/rag threshold <0..1>  Порог отсечения по cosine (по умолчанию 0.40)",
+  );
   console.log("");
-  console.log("/rag mode baseline      Чистый cosine, без фильтрации и реранкинга");
+  console.log(
+    "/rag mode baseline      Чистый cosine, без фильтрации и реранкинга",
+  );
   console.log("/rag mode rewrite_only  + query rewriting");
   console.log("/rag mode filter        + query rewriting + threshold-фильтр");
   console.log("/rag mode rerank        + query rewriting + BGE реранкинг");
-  console.log("/rag mode full          + query rewriting + фильтр + BGE реранкинг");
+  console.log(
+    "/rag mode full          + query rewriting + фильтр + BGE реранкинг",
+  );
   console.log("");
   console.log("/rag vs <вопрос>        День 22: сравнение без RAG / с RAG");
-  console.log("/rag compare <вопрос>   День 23: без RAG / raw cosine / filter+rerank");
-  console.log("/rag cite <вопрос>      День 24: ответ с цитатами и источниками (file://)");
+  console.log(
+    "/rag compare <вопрос>   День 23: без RAG / raw cosine / filter+rerank",
+  );
+  console.log(
+    "/rag cite <вопрос>      День 24: ответ с цитатами и источниками (file://)",
+  );
+  console.log(
+    "/rag llm status         День 28: профили local/cloud для генерации",
+  );
+  console.log(
+    "/rag llm local          День 28: генерация RAG через локальную LLM",
+  );
+  console.log(
+    "/rag llm cloud          День 28: генерация RAG через облачную LLM",
+  );
+  console.log(
+    "/rag answer <вопрос>    День 28: локальный retrieval + ответ через активный RAG LLM",
+  );
+  console.log(
+    "/rag compare-llm <вопрос> День 28: сравнение local LLM vs cloud LLM",
+  );
+  console.log(
+    "/rag optimize status    День 29: текущий профиль оптимизации local LLM",
+  );
+  console.log(
+    "/rag optimize presets   День 29: доступные пресеты baseline/fast/balanced/quality",
+  );
+  console.log("/rag optimize use <preset> День 29: применить preset");
+  console.log(
+    "/rag optimize set <param> <value> День 29: вручную менять temperature/max_tokens/num_ctx/top_p/top_k",
+  );
+  console.log(
+    "/rag optimize template <name> День 29: шаблон ответа default|concise|grounded|structured",
+  );
+  console.log(
+    "/rag optimize model <tag> День 29: смена локальной модели/квантизации",
+  );
+  console.log(
+    "/rag optimize compare <вопрос> День 29: baseline vs optimized на одном вопросе",
+  );
   console.log("");
   console.log("/rag eval               Прогон 10 контрольных вопросов");
-  console.log("/rag eval-vs            Прогон 10 вопросов: без RAG vs с RAG (+ chunk id)");
-  console.log("/rag eval-cite          Прогон 10 вопросов с цитатами и статистикой");
-  console.log("/rag eval-modes [режим] Сравнение режимов пайплайна: Hit@K, позиция, латентность");
-  console.log("/rag chat               День 25: мини-чат с RAG + памятью задачи (отдельный процесс)");
+  console.log(
+    "/rag eval-vs            Прогон 10 вопросов: без RAG vs с RAG (+ chunk id)",
+  );
+  console.log(
+    "/rag eval-cite          Прогон 10 вопросов с цитатами и статистикой",
+  );
+  console.log(
+    "/rag eval-modes [режим] Сравнение режимов пайплайна: Hit@K, позиция, латентность",
+  );
+  console.log(
+    "/rag eval-llm           День 28: стабильность и скорость local/cloud на 10 вопросах",
+  );
+  console.log(
+    "/rag optimize eval      День 29: baseline vs optimized на 10 контрольных вопросах",
+  );
+  console.log(
+    "/rag chat               День 25: мини-чат с RAG + памятью задачи (отдельный процесс)",
+  );
   console.log(sectionTitle("=== Service ==="));
   console.log("/clear-usage Очистить статистику токенов");
   console.log("/clear     Очистить историю");
@@ -102,6 +180,7 @@ export function printHelp() {
 
 export function printInfo({
   config,
+  llm = null,
   activeAgent,
   history,
   tokenAccounting,
@@ -117,6 +196,11 @@ export function printInfo({
   console.log(`Name: ${config.name}`);
   console.log(`Version: ${config.version}`);
   console.log(`Model: ${config.model}`);
+  if (llm) {
+    const runtime = llm.getRuntimeInfo();
+    console.log(`Provider: ${runtime.provider}`);
+    console.log(`Base URL: ${runtime.baseURL}`);
+  }
   if (activeAgent) {
     console.log(`Active agent: ${activeAgent.name} (${activeAgent.id})`);
     console.log("Prompt file:");
@@ -165,10 +249,16 @@ export function printMcpServers(servers) {
     return;
   }
   for (const s of servers) {
-    const status = s.enabled ? colorize("✓", ANSI.green) : colorize("✗", ANSI.red);
-    const transport = s.transport ? colorize(`[${s.transport}]`, ANSI.dim ?? "") : "";
+    const status = s.enabled
+      ? colorize("✓", ANSI.green)
+      : colorize("✗", ANSI.red);
+    const transport = s.transport
+      ? colorize(`[${s.transport}]`, ANSI.dim ?? "")
+      : "";
     const addr = s.url ? ` ${s.url}` : s.command ? ` ${s.command}` : "";
-    console.log(`${status} ${s.name}  ${transport}${addr}  (${s.toolCount} tools)`);
+    console.log(
+      `${status} ${s.name}  ${transport}${addr}  (${s.toolCount} tools)`,
+    );
   }
   console.log("");
   console.log("Инструменты сервера: /mcp tools <name>");

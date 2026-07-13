@@ -39,7 +39,10 @@ async function updateTaskState(state, history, llm) {
   if (history.length < 2) return state;
 
   // Берём последние 6 сообщений чтобы не тратить лишние токены
-  const recent = history.slice(-6).map((m) => `${m.role === "user" ? "User" : "Assistant"}: ${m.content}`).join("\n");
+  const recent = history
+    .slice(-6)
+    .map((m) => `${m.role === "user" ? "User" : "Assistant"}: ${m.content}`)
+    .join("\n");
 
   try {
     const res = await llm.request({
@@ -57,12 +60,20 @@ async function updateTaskState(state, history, llm) {
       operation: "rag-chat-state",
     });
 
-    const text = res.text.trim().replace(/^```json\n?/, "").replace(/\n?```$/, "");
+    const text = res.text
+      .trim()
+      .replace(/^```json\n?/, "")
+      .replace(/\n?```$/, "");
     const parsed = JSON.parse(text);
     return {
       goal: parsed.goal ?? state.goal,
-      constraints: parsed.constraints?.length ? parsed.constraints : state.constraints,
-      clarified_terms: { ...state.clarified_terms, ...(parsed.clarified_terms ?? {}) },
+      constraints: parsed.constraints?.length
+        ? parsed.constraints
+        : state.constraints,
+      clarified_terms: {
+        ...state.clarified_terms,
+        ...(parsed.clarified_terms ?? {}),
+      },
     };
   } catch {
     return state;
@@ -74,13 +85,19 @@ async function updateTaskState(state, history, llm) {
 function buildSystemPrompt(ragContext, state) {
   const parts = ["Ты помощник по технической документации Infinet Wireless."];
 
-  const hasState = state.goal || state.constraints.length || Object.keys(state.clarified_terms).length;
+  const hasState =
+    state.goal ||
+    state.constraints.length ||
+    Object.keys(state.clarified_terms).length;
   if (hasState) {
     parts.push("\n── Память задачи ──");
     if (state.goal) parts.push(`Цель диалога: ${state.goal}`);
-    if (state.constraints.length) parts.push(`Ограничения: ${state.constraints.join("; ")}`);
+    if (state.constraints.length)
+      parts.push(`Ограничения: ${state.constraints.join("; ")}`);
     if (Object.keys(state.clarified_terms).length) {
-      const terms = Object.entries(state.clarified_terms).map(([k, v]) => `${k} = ${v}`).join("; ");
+      const terms = Object.entries(state.clarified_terms)
+        .map(([k, v]) => `${k} = ${v}`)
+        .join("; ");
       parts.push(`Уточнённые термины: ${terms}`);
     }
   }
@@ -90,7 +107,9 @@ function buildSystemPrompt(ragContext, state) {
     parts.push(ragContext);
   }
 
-  parts.push("\nОтвечай кратко и по делу, опираясь на документацию и историю диалога.");
+  parts.push(
+    "\nОтвечай кратко и по делу, опираясь на документацию и историю диалога.",
+  );
   return parts.join("\n");
 }
 
@@ -99,11 +118,17 @@ function buildSystemPrompt(ragContext, state) {
 function printSources(chunks) {
   if (!chunks.length) return;
   const seen = new Set();
-  const unique = chunks.filter((c) => { if (seen.has(c.title)) return false; seen.add(c.title); return true; });
+  const unique = chunks.filter((c) => {
+    if (seen.has(c.title)) return false;
+    seen.add(c.title);
+    return true;
+  });
   console.log("\nИсточники:");
   for (const c of unique) {
     const score = (c.score * 100).toFixed(0);
-    console.log(`  • [${score}%] ${c.title}${c.section ? ` › ${c.section}` : ""}`);
+    console.log(
+      `  • [${score}%] ${c.title}${c.section ? ` › ${c.section}` : ""}`,
+    );
   }
 }
 
@@ -112,7 +137,9 @@ function printSources(chunks) {
 function printState(state) {
   console.log("\n── Память задачи ──────────────────────────────────────");
   console.log(`  Цель:       ${state.goal ?? "(не определена)"}`);
-  console.log(`  Ограничения: ${state.constraints.length ? state.constraints.join("; ") : "(нет)"}`);
+  console.log(
+    `  Ограничения: ${state.constraints.length ? state.constraints.join("; ") : "(нет)"}`,
+  );
   const terms = Object.entries(state.clarified_terms);
   if (terms.length) {
     console.log("  Термины:");
@@ -133,8 +160,13 @@ async function main() {
 
   const rag = new RagService();
   const init = await rag.initialize();
-  if (!init.ok) { console.error("RAG не инициализирован:", init.error); process.exit(1); }
-  console.log(`RAG: ${init.chunks} чанков | BGE: ${init.bgeAvailable ? "доступен" : "heuristic"}\n`);
+  if (!init.ok) {
+    console.error("RAG не инициализирован:", init.error);
+    process.exit(1);
+  }
+  console.log(
+    `RAG: ${init.chunks} чанков | BGE: ${init.bgeAvailable ? "доступен" : "heuristic"}\n`,
+  );
 
   const llm = new LlmService({
     apiKey: process.env.DEEPSEEK_KEY || process.env.OPENAI_API_KEY,
@@ -143,9 +175,12 @@ async function main() {
     maxOutputTokens: agentConfig.maxOutputTokens,
   });
 
-  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+  const rl = readline.createInterface({
+    input: process.stdin,
+    output: process.stdout,
+  });
 
-  let history = [];    // [{role, content}]
+  let history = []; // [{role, content}]
   let state = emptyState();
 
   while (true) {
@@ -153,17 +188,30 @@ async function main() {
     if (!input) continue;
 
     // ── Команды ───────────────────────────────────────────────────────────────
-    if (input === "/exit") { console.log("Выход."); break; }
+    if (input === "/exit") {
+      console.log("Выход.");
+      break;
+    }
     if (input === "/clear") {
-      history = []; state = emptyState();
+      history = [];
+      state = emptyState();
       console.log("История и память сброшены.");
       continue;
     }
-    if (input === "/state") { printState(state); continue; }
+    if (input === "/state") {
+      printState(state);
+      continue;
+    }
     if (input === "/history") {
-      if (!history.length) { console.log("История пуста."); continue; }
+      if (!history.length) {
+        console.log("История пуста.");
+        continue;
+      }
       console.log("\n── История диалога ────────────────────────────────────");
-      for (const m of history) console.log(`[${m.role}] ${m.content.slice(0, 120)}${m.content.length > 120 ? "…" : ""}`);
+      for (const m of history)
+        console.log(
+          `[${m.role}] ${m.content.slice(0, 120)}${m.content.length > 120 ? "…" : ""}`,
+        );
       console.log(hr());
       continue;
     }
@@ -171,7 +219,12 @@ async function main() {
     // ── RAG: поиск чанков ────────────────────────────────────────────────────
     let chunks = [];
     try {
-      const { result } = await rag.searchFull(input, { mode: "full", llm });
+      const { result } = await rag.searchFull(input, {
+        mode: "full",
+        llm,
+        enableRewrite: true,
+        enableRerank: true,
+      });
       chunks = result;
     } catch (err) {
       console.log(`[RAG ошибка: ${err.message}]`);
@@ -186,10 +239,7 @@ async function main() {
     let answer = "";
     try {
       const res = await llm.request({
-        messages: [
-          { role: "system", content: systemPrompt },
-          ...history,
-        ],
+        messages: [{ role: "system", content: systemPrompt }, ...history],
         prompt: input,
         operation: "rag-chat",
       });
@@ -207,11 +257,18 @@ async function main() {
     console.log(hr());
 
     // ── Обновление памяти задачи (фоново, не блокирует чат) ───────────────────
-    updateTaskState(state, history, llm).then((s) => { state = s; }).catch(() => {});
+    updateTaskState(state, history, llm)
+      .then((s) => {
+        state = s;
+      })
+      .catch(() => {});
   }
 
   rl.close();
   rag.close();
 }
 
-main().catch((err) => { console.error(err.message); process.exit(1); });
+main().catch((err) => {
+  console.error(err.message);
+  process.exit(1);
+});

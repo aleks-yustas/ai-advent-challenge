@@ -19,7 +19,9 @@ dotenv.config({ quiet: true });
 
 const EVAL_PATH = resolve("tasks/rag-eval.json");
 
-function hr(ch = "─", n = 68) { return ch.repeat(n); }
+function hr(ch = "─", n = 68) {
+  return ch.repeat(n);
+}
 
 function findHitPosition(result, expectedSources) {
   // Возвращает 1-based позицию первого чанка из ожидаемого документа, или null
@@ -27,7 +29,10 @@ function findHitPosition(result, expectedSources) {
     const title = (result[i].title || "").toLowerCase();
     const section = (result[i].section || "").toLowerCase();
     for (const src of expectedSources) {
-      if (title.includes(src.toLowerCase()) || section.includes(src.toLowerCase())) {
+      if (
+        title.includes(src.toLowerCase()) ||
+        section.includes(src.toLowerCase())
+      ) {
         return i + 1;
       }
     }
@@ -42,7 +47,12 @@ async function evalMode(rag, questions, mode, llm) {
 
   for (const q of questions) {
     const t0 = Date.now();
-    const { result, stats } = await rag.searchFull(q.question, { mode, llm });
+    const { result, stats } = await rag.searchFull(q.question, {
+      mode,
+      llm,
+      enableRewrite: mode !== "baseline",
+      enableRerank: mode === "rerank" || mode === "full",
+    });
     const latency = Date.now() - t0;
     totalLatency += latency;
 
@@ -50,7 +60,7 @@ async function evalMode(rag, questions, mode, llm) {
     rows.push({
       id: q.id,
       question: q.question,
-      hitPos: pos,       // null если не нашли
+      hitPos: pos, // null если не нашли
       hit: pos !== null,
       latency,
       stats,
@@ -59,21 +69,35 @@ async function evalMode(rag, questions, mode, llm) {
 
   const hits = rows.filter((r) => r.hit).length;
   const positions = rows.filter((r) => r.hitPos).map((r) => r.hitPos);
-  const meanPos = positions.length ? (positions.reduce((a, b) => a + b, 0) / positions.length).toFixed(1) : "—";
+  const meanPos = positions.length
+    ? (positions.reduce((a, b) => a + b, 0) / positions.length).toFixed(1)
+    : "—";
   const hitRate = ((hits / questions.length) * 100).toFixed(0);
   const avgLatency = Math.round(totalLatency / questions.length);
 
   return { mode, rows, hits, hitRate, meanPos, avgLatency, K };
 }
 
-function printModeResult({ mode, rows, hits, hitRate, meanPos, avgLatency, K }) {
+function printModeResult({
+  mode,
+  rows,
+  hits,
+  hitRate,
+  meanPos,
+  avgLatency,
+  K,
+}) {
   console.log(`\n${hr("═")}`);
-  console.log(`Режим: ${mode.toUpperCase()} | Hit@${K}: ${hits}/${rows.length} (${hitRate}%) | Средняя позиция: ${meanPos} | Латентность: ${avgLatency} мс`);
+  console.log(
+    `Режим: ${mode.toUpperCase()} | Hit@${K}: ${hits}/${rows.length} (${hitRate}%) | Средняя позиция: ${meanPos} | Латентность: ${avgLatency} мс`,
+  );
   console.log(hr());
   for (const r of rows) {
     const pos = r.hitPos ? `pos:${r.hitPos}` : "miss";
     const bge = r.stats.bgeUsed ? ` bge:${r.stats.latency.bgeMs}мс` : "";
-    console.log(`  [${r.id}] ${pos.padEnd(6)} ${r.latency}мс${bge}  ${r.question.slice(0, 55)}`);
+    console.log(
+      `  [${r.id}] ${pos.padEnd(6)} ${r.latency}мс${bge}  ${r.question.slice(0, 55)}`,
+    );
   }
 }
 
@@ -81,19 +105,25 @@ function printSummaryTable(results) {
   console.log(`\n${hr("═")}`);
   console.log("СВОДНАЯ ТАБЛИЦА");
   console.log(hr("═"));
-  console.log(`${"Режим".padEnd(14)} ${"Hit@K".padStart(6)} ${"Позиция".padStart(8)} ${"Латентность".padStart(12)} ${"BGE".padStart(4)}`);
+  console.log(
+    `${"Режим".padEnd(14)} ${"Hit@K".padStart(6)} ${"Позиция".padStart(8)} ${"Латентность".padStart(12)} ${"BGE".padStart(4)}`,
+  );
   console.log(hr());
   for (const r of results) {
     const bge = ["rerank", "full"].includes(r.mode) ? "да" : "нет";
     console.log(
-      `${r.mode.padEnd(14)} ${(r.hitRate + "%").padStart(6)} ${String(r.meanPos).padStart(8)} ${(r.avgLatency + " мс").padStart(12)} ${bge.padStart(4)}`
+      `${r.mode.padEnd(14)} ${(r.hitRate + "%").padStart(6)} ${String(r.meanPos).padStart(8)} ${(r.avgLatency + " мс").padStart(12)} ${bge.padStart(4)}`,
     );
   }
   console.log(hr());
 
   // ADR-вывод
-  const best = results.reduce((a, b) => (parseInt(a.hitRate) >= parseInt(b.hitRate) ? a : b));
-  const fastest = results.reduce((a, b) => (a.avgLatency <= b.avgLatency ? a : b));
+  const best = results.reduce((a, b) =>
+    parseInt(a.hitRate) >= parseInt(b.hitRate) ? a : b,
+  );
+  const fastest = results.reduce((a, b) =>
+    a.avgLatency <= b.avgLatency ? a : b,
+  );
   console.log(`\nЛучший hit rate:  ${best.mode} (${best.hitRate}%)`);
   console.log(`Самый быстрый:    ${fastest.mode} (${fastest.avgLatency} мс)`);
 }
@@ -118,8 +148,12 @@ async function main() {
     process.exit(1);
   }
 
-  console.log(`RAG: ${initResult.chunks} чанков | BGE: ${initResult.bgeAvailable ? "доступен" : "недоступен (fallback на эвристику)"}`);
-  console.log(`Вопросов: ${questions.length} | Режимы: ${modes.join(", ")} | retrieveN: ${rag.retrieveN} | finalK: ${rag.finalK} | threshold: ${rag.threshold}`);
+  console.log(
+    `RAG: ${initResult.chunks} чанков | BGE: ${initResult.bgeAvailable ? "доступен" : "недоступен (fallback на эвристику)"}`,
+  );
+  console.log(
+    `Вопросов: ${questions.length} | Режимы: ${modes.join(", ")} | retrieveN: ${rag.retrieveN} | finalK: ${rag.finalK} | threshold: ${rag.threshold}`,
+  );
 
   const llm = new LlmService({
     apiKey: process.env.DEEPSEEK_KEY || process.env.OPENAI_API_KEY,
